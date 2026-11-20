@@ -36,6 +36,8 @@ from pyopticfilm.usb.device import (
     SUPPORTED_IDS,
     VID_PLUSTEK,
 )
+from pyopticfilm.usb.fake import FakeUsbTransport
+from pyopticfilm.usb.protocol import GenesysUsbProtocol
 
 
 def test_supported_ids_cover_complete_opticfilm():
@@ -87,14 +89,11 @@ def test_simple_pid_aliases():
 
 
 def test_create_asic_routing():
-    class _Proto:
-        pass
-
-    proto = _Proto()  # type: ignore[assignment]
-    assert isinstance(create_asic(proto, MODEL_8200I), Gl845)  # type: ignore[arg-type]
-    assert isinstance(create_asic(proto, MODEL_7400), Gl845)  # type: ignore[arg-type]
-    assert isinstance(create_asic(proto, MODEL_7200I), Gl843)  # type: ignore[arg-type]
-    assert isinstance(create_asic(proto, MODEL_7200), Gl842)  # type: ignore[arg-type]
+    proto = GenesysUsbProtocol(FakeUsbTransport())
+    assert isinstance(create_asic(proto, MODEL_8200I), Gl845)
+    assert isinstance(create_asic(proto, MODEL_7400), Gl845)
+    assert isinstance(create_asic(proto, MODEL_7200I), Gl843)
+    assert isinstance(create_asic(proto, MODEL_7200), Gl842)
 
 
 def test_scan_ready_validate_set():

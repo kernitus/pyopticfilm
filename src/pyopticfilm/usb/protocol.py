@@ -7,8 +7,10 @@ Constants and register/bulk framing mirror SANE genesys ``low.h`` and
 
 from __future__ import annotations
 
+from threading import Lock
 from typing import Protocol, runtime_checkable
 
+from pyopticfilm.exceptions import UsbError
 from pyopticfilm.logging import get_logger
 from pyopticfilm.usb.device import BULK_MAX_SIZE
 
@@ -71,24 +73,55 @@ class UsbTransport(Protocol):
 
 
 class GenesysUsbProtocol:
-    """Register and bulk helpers for Genesys GL845 (8200i)."""
+    """Register and bulk helpers for Genesys scanners."""
 
     def __init__(self, transport: UsbTransport) -> None:
         self._transport = transport
+        self._legacy_registers = False
+        self._register_lock = Lock()
+
+    def use_legacy_registers(self) -> None:
+        """Use the one-byte register selection and access commands of GL842."""
+        self._legacy_registers = True
+
+    def _select_legacy_register(self, address: int, *, timeout_ms: int | None) -> None:
+        if not 0 <= address <= 0xFF:
+            raise UsbError(f"Invalid legacy ASIC register address {address:#06x}")
+        self._transport.control_msg(
+            REQUEST_TYPE_OUT,
+            REQUEST_REGISTER,
+            VALUE_SET_REGISTER,
+            INDEX,
+            bytes((address,)),
+            timeout_ms=timeout_ms,
+        )
 
     @staticmethod
     def check_link_status(status_byte: int) -> None:
         """SANE genesys validates USB link with ``0x55`` on GL845-class reads."""
-        from pyopticfilm.exceptions import UsbError
-
         if status_byte != REGISTER_LINK_OK:
             raise UsbError(
                 f"Invalid USB link status 0x{status_byte:02x} (expected 0x55); "
                 "scanner unplugged or driver binding wrong?"
             )
 
-    def read_register(self, address: int) -> int:
-        """Read one ASIC register (GL845/846/847/GL124 control-msg path)."""
+    def read_register(self, address: int, *, timeout_ms: int | None = None) -> int:
+        """Read one ASIC register using the selected framing."""
+        if self._legacy_registers:
+            with self._register_lock:
+                self._select_legacy_register(int(address), timeout_ms=timeout_ms)
+                raw = self._transport.control_msg(
+                    REQUEST_TYPE_IN,
+                    REQUEST_REGISTER,
+                    VALUE_READ_REGISTER,
+                    INDEX,
+                    1,
+                    timeout_ms=timeout_ms,
+                )
+            if len(raw) != 1:
+                raise UsbError(f"Legacy register read returned {len(raw)} bytes, expected 1")
+            return raw[0]
+
         address = int(address) & 0xFFFF
         # SANE: address16 = 0x22 + (address << 8) as uint16
         address16 = (0x22 + (address << 8)) & 0xFFFF
@@ -102,10 +135,9 @@ class GenesysUsbProtocol:
             usb_value,
             address16,
             2,
+            **({} if timeout_ms is None else {"timeout_ms": timeout_ms}),
         )
         if len(raw) != 2:
-            from pyopticfilm.exceptions import UsbError
-
             raise UsbError(f"Register read returned {len(raw)} bytes, expected 2")
 
         value, status = raw[0], raw[1]
@@ -113,10 +145,23 @@ class GenesysUsbProtocol:
         logger.debug("read_register(0x%04x) -> 0x%02x", address, value)
         return value
 
-    def write_register(self, address: int, value: int) -> None:
-        """Write one ASIC register (GL845/846/847/GL124 control-msg path)."""
-        address = int(address) & 0xFFFF
+    def write_register(self, address: int, value: int, *, timeout_ms: int | None = None) -> None:
+        """Write one ASIC register using the selected framing."""
         value = int(value) & 0xFF
+        if self._legacy_registers:
+            with self._register_lock:
+                self._select_legacy_register(int(address), timeout_ms=timeout_ms)
+                self._transport.control_msg(
+                    REQUEST_TYPE_OUT,
+                    REQUEST_REGISTER,
+                    VALUE_WRITE_REGISTER,
+                    INDEX,
+                    bytes((value,)),
+                    timeout_ms=timeout_ms,
+                )
+            return
+
+        address = int(address) & 0xFFFF
         payload = bytes((address & 0xFF, value))
         usb_value = VALUE_SET_REGISTER
         if address > 0xFF:
@@ -128,6 +173,7 @@ class GenesysUsbProtocol:
             usb_value,
             INDEX,
             payload,
+            **({} if timeout_ms is None else {"timeout_ms": timeout_ms}),
         )
         logger.debug("write_register(0x%04x, 0x%02x)", address, value)
 
@@ -149,6 +195,9 @@ class GenesysUsbProtocol:
         """
         if max_pairs < 1:
             raise ValueError("max_pairs must be >= 1")
+        if self._legacy_registers:
+            self.write_registers(pairs)
+            return
 
         batch: list[tuple[int, int]] = []
 
@@ -231,13 +280,11 @@ class GenesysUsbProtocol:
             1,
         )
         if not raw:
-            from pyopticfilm.exceptions import UsbError
-
             raise UsbError(f"REQUEST_REGISTER probe index=0x{index:02x} returned no data")
         return raw[0]
 
     def write_fe_register(self, address: int, value: int) -> None:
-        """Write analog frontend register (GL845 non-GL124 path)."""
+        """Write an analogue frontend register on GL842 and GL845."""
         address = int(address) & 0xFF
         value = int(value) & 0xFFFF
         self.write_register(0x51, address)
@@ -308,7 +355,13 @@ class GenesysUsbProtocol:
         )
 
     def bulk_read_begin(
-        self, size: int, *, index: int = BULK_IN, addr: int = 0x10000000
+        self,
+        size: int,
+        *,
+        index: int = BULK_IN,
+        addr: int = 0x10000000,
+        register: int | None = None,
+        timeout_ms: int | None = None,
     ) -> None:
         """Announce a single bulk transfer of ``size`` bytes and stop.
 
@@ -316,27 +369,34 @@ class GenesysUsbProtocol:
         megabytes) and then streams it, instead of GL845's header-per-chunk. It
         also selects the source with ``wIndex``: ``0x00`` reads scanner RAM
         (used for shading/calibration passes) and ``0x08`` reads the live image
-        stream. Pair this with :meth:`bulk_read_chunk`.
+        stream. Pair this with :meth:`bulk_read_chunk`. GL842 can select its
+        FIFO register before the header while holding the register lock.
         """
-        self._transport.control_msg(
+        header = (
             REQUEST_TYPE_OUT,
             REQUEST_BUFFER,
             VALUE_BUFFER,
             int(index) & 0xFF,
             self._bulk_preamble(int(addr), int(size)),
         )
-        logger.debug(
-            "bulk_read_begin size=%d index=0x%02x addr=0x%08x", size, index, addr
-        )
+        if register is None:
+            self._transport.control_msg(*header, **({} if timeout_ms is None else {"timeout_ms": timeout_ms}))
+        else:
+            if not self._legacy_registers:
+                raise UsbError("FIFO register selection requires legacy register commands")
+            with self._register_lock:
+                self._select_legacy_register(int(register), timeout_ms=timeout_ms)
+                self._transport.control_msg(*header, timeout_ms=timeout_ms)
+        logger.debug("bulk_read_begin size=%d index=0x%02x addr=0x%08x", size, index, addr)
 
-    def bulk_read_chunk(self, size: int) -> bytes:
+    def bulk_read_chunk(self, size: int, *, timeout_ms: int | None = None) -> bytes:
         """Read one chunk of an in-flight transfer started by ``bulk_read_begin``."""
         if size <= 0:
             return b""
-        data = self._transport.bulk_read(min(size, BULK_MAX_SIZE))
+        data = self._transport.bulk_read(
+            min(size, BULK_MAX_SIZE), **({} if timeout_ms is None else {"timeout_ms": timeout_ms})
+        )
         if not data:
-            from pyopticfilm.exceptions import UsbError
-
             raise UsbError("bulk_read returned empty data mid-transfer")
         return data
 

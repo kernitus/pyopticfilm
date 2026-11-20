@@ -22,7 +22,9 @@ from pyopticfilm.usb.protocol import (
     VALUE_BUF_ENDACCESS,
     VALUE_BUFFER,
     VALUE_GET_REGISTER,
+    VALUE_READ_REGISTER,
     VALUE_SET_REGISTER,
+    VALUE_WRITE_REGISTER,
 )
 from pyopticfilm.usb.trace import UsbTransaction
 
@@ -91,6 +93,7 @@ class FakeUsbTransport:
     abort_drain_bytes: int = 42
     #: ``max_drain_bytes`` of each :meth:`abort_bulk_in` call (None = transport default).
     abort_drain_limits: list[int | None] = field(default_factory=list)
+    _selected_register: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         self.registers.setdefault(_R.REG_0x41, IDLE_STATUS_REG41)
@@ -224,6 +227,10 @@ class FakeUsbTransport:
             return bytes((reg_val, REGISTER_LINK_OK))
 
         if rtype == REQUEST_TYPE_IN and request == REQUEST_REGISTER:
+            if value == VALUE_READ_REGISTER:
+                addr = self._selected_register
+                self._before_register_read(addr)
+                return bytes((self.registers.get(addr, 0x00) & 0xFF,))
             self._before_probe_read(index)
             return bytes((self.request_register.get(index, 0x00) & 0xFF,))
 
@@ -242,12 +249,18 @@ class FakeUsbTransport:
                 return b""
             raise UsbError(f"unexpected BUFFER out value=0x{value:04x}")
 
-        if (
-            rtype == REQUEST_TYPE_OUT
-            and request == REQUEST_REGISTER
-            and value == VALUE_BUF_ENDACCESS
-        ):
-            return b""
+        if rtype == REQUEST_TYPE_OUT and request == REQUEST_REGISTER:
+            if value == VALUE_BUF_ENDACCESS:
+                return b""
+            payload = txn.data or b""
+            if value in (VALUE_SET_REGISTER, VALUE_WRITE_REGISTER) and len(payload) == 1:
+                if value == VALUE_SET_REGISTER:
+                    self._selected_register = payload[0]
+                else:
+                    addr = self._selected_register
+                    self.registers[addr] = payload[0]
+                    self._after_register_write(addr, payload[0])
+                return b""
 
         raise UsbError(
             f"unexpected control_msg type=0x{rtype:02x} req=0x{request:02x} "
