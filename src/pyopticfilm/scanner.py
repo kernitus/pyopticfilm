@@ -23,6 +23,7 @@ from pyopticfilm.device.select import (
 from pyopticfilm.exceptions import AsicError, PlustekError
 from pyopticfilm.image import ScanImage
 from pyopticfilm.logging import get_logger
+from pyopticfilm.scan.calib_gl128 import AfeFrontend
 from pyopticfilm.scan.calibrate import CalibEntry, Calibrator, default_cache_path
 from pyopticfilm.scan.exposure_override import validate_manual_exposure, validate_n_passes
 from pyopticfilm.scan.me_exposure import validate_me_long_mode
@@ -220,6 +221,17 @@ class Scanner:
         self._ensure_scan_ready()
         self._ensure_open()
         self._asic.park(timeout_s=timeout_s)
+
+    def calibrate_analogue(self, *, film: Literal["negative", "positive"] = "negative") -> AfeFrontend:
+        """Measure and apply the original OpticFilm 7200's RGB gain and offset codes.
+
+        The scanner must be initialised, idle and parked. The optical probe
+        leaves the carriage at home. The returned offsets are nine-bit AD9826
+        register values. Select the film medium for subsequent host calibration
+        in this session. Full-frame acquisition has its own hardware readiness check.
+        """
+        self._ensure_open()
+        return self._calibrator.calibrate_analogue(film=film)
 
     def calibrate(
         self,

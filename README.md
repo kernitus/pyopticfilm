@@ -299,12 +299,15 @@ for info in find_devices():
 | `scanner.warmup(home=True, lamp=True)` | Boot ASIC, optional home + lamp |
 | `scanner.scan(...)` | Run a full scan → `ScanImage` |
 | `scanner.calibrate(...)` | Run shading; updates cache (unsupported on 7600i v1) |
+| `scanner.calibrate_analogue(film="negative")` | Measure and apply RGB gains and offsets on the original OpticFilm 7200 |
 | `scanner.status()` | Read scanner status flags |
 | `scanner.button_state(timeout_ms=...)` | Poll the QuickScan / IntelliScan buttons (GL128) |
 | `scanner.home()` / `scanner.park()` | Motor positioning |
 | `scanner.lamp_on()` / `scanner.lamp_off()` | Lamp control (allowed on experimental models) |
 | `scanner.advanced` | Low-level register read/write (bring-up) |
 | `scanner.calibrator` | Direct access to calibration cache |
+
+The original 7200's experimental analogue calibration requires an initialised scanner, idle with the carriage at home. After a SANE scan, let the carriage return home, close SANE and leave the scanner powered on before opening it in pyopticfilm. Choose `film="negative"` for negatives or `film="positive"` for slides. The method samples the scanner's internal reference with the motor disabled and returns the three gain codes and three offset codes in RGB order. The 7200's full-frame scan path still requires hardware validation.
 
 `ScanImage` fields: `rgb` (uint16 H×W×3), `dpi`, `device_model`, optional `ir`.
 For ME scans, `rgb` is the SNR/IVW-merged deliverable (with film-base makeup).

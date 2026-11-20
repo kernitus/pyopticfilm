@@ -13,13 +13,17 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from threading import Lock
+from typing import Literal
 
 import numpy as np
 
+from pyopticfilm.device.model_7200 import Model7200
 from pyopticfilm.device.model_8200i import MODEL_8200I
 from pyopticfilm.device.protocol import AsicDriver, FilmModel
 from pyopticfilm.exceptions import AsicError, CalibrationError, ScanError, ScannerStuckError
 from pyopticfilm.logging import get_logger
+from pyopticfilm.scan.calib_gl128 import AfeFrontend
 from pyopticfilm.scan.geometry import ScanGeometry, compute_calib_geometry, compute_geometry
 from pyopticfilm.scan.pipeline import ImagePipeline
 
@@ -76,7 +80,7 @@ def default_cache_path() -> Path:
     return Path.home() / ".cache" / "pyopticfilm" / "calib_v2.json"
 
 
-def calib_fingerprint(model: object) -> str:
+def calib_fingerprint(model: object, *, film: Literal["negative", "positive"] = "negative") -> str:
     """Hash of what a cached table depends on besides the scan window.
 
     Model identity, exposure, the boot registers and the per-scan sensor
@@ -95,6 +99,9 @@ def calib_fingerprint(model: object) -> str:
         ],
         "sensor": sorted((int(a), int(v)) for a, v in sensor.items()),
     }
+    if isinstance(model, Model7200):
+        # Fixed-gain reference strips from earlier versions use a different transfer function.
+        parts["a11_analogue_calibration"] = film
     digest = hashlib.sha1(json.dumps(parts, sort_keys=True).encode("utf-8"), usedforsecurity=False)
     return digest.hexdigest()[:16]
 
@@ -349,6 +356,9 @@ class Calibrator:
         self.cache.load()
         self.pipeline = ImagePipeline(model)
         self._active: CalibEntry | None = None
+        self._analogue_lock = Lock()
+        self._gl842_film: Literal["negative", "positive"] = "negative"
+        self._gl842_afe: AfeFrontend | None = None
         #: Entry whose AHB blob is currently loaded in ASIC DVDSET RAM (may lag
         #: ``_active`` when :meth:`find_for_scan` points at a different window).
         self._loaded_asic_shading: CalibEntry | None = None
@@ -374,6 +384,7 @@ class Calibrator:
     def clear(self) -> None:
         self.cache.clear()
         self._active = None
+        self._gl842_afe = None
         self._loaded_asic_shading = None
 
     def find_for_scan(
@@ -382,12 +393,26 @@ class Calibrator:
         method: str,
         geometry: ScanGeometry,
     ) -> CalibEntry | None:
+        self._active = self._cached_entry(method, geometry)
+        return self._active
+
+    def _cached_entry(self, method: str, geometry: ScanGeometry) -> CalibEntry | None:
         entry = self.cache.find(
             method=method,
             resolution=geometry.resolution,
             startx=geometry.startx,
             pixels=geometry.pixels,
         )
+        if entry is not None and isinstance(self.model, Model7200):
+            gains, offsets = entry.afe_gains, entry.afe_offsets
+            if entry.asic_shading or gains is None or offsets is None:
+                return None
+            if len(gains) != 3 or len(offsets) != 3 or any(g < 0 or g > 63 for g in gains):
+                return None
+            if any(o < 0 or o > 511 for o in offsets):
+                return None
+            if self._gl842_afe is not None and AfeFrontend(offsets, gains) != self._gl842_afe:
+                return None
         # Dummy v1 ASIC markers (no blob) are not usable — treat as miss.
         if entry is not None and entry.asic_shading and not entry.has_asic_blob:
             logger.info(
@@ -395,7 +420,6 @@ class Calibrator:
                 geometry.resolution,
             )
             entry = None
-        self._active = entry
         return entry
 
     @contextmanager
@@ -764,8 +788,6 @@ class Calibrator:
             return
         apply = getattr(self.asic, "apply_afe_frontend", None)
         if callable(apply):
-            from pyopticfilm.scan.calib_gl128 import AfeFrontend
-
             apply(
                 AfeFrontend(offsets=entry.afe_offsets, gains=entry.afe_gains),
                 method=entry.method,
@@ -824,6 +846,22 @@ class Calibrator:
             return
         self.ensure_colour_asic_shading(geometry)
 
+    def calibrate_analogue(self, *, film: Literal["negative", "positive"] = "negative") -> AfeFrontend:
+        """Measure and apply the original 7200's A11 analogue settings at the home position."""
+        from pyopticfilm.asic.gl842 import Gl842
+        from pyopticfilm.scan.calib_gl842 import calibrate_parked
+
+        asic = self.asic
+        if not isinstance(self.model, Model7200) or not isinstance(asic, Gl842):
+            raise CalibrationError("Standalone analogue calibration requires an original OpticFilm 7200")
+        with self._analogue_lock:
+            result = calibrate_parked(asic, film=film)
+            self._gl842_film = film
+            self._gl842_afe = result
+            self.cache.fingerprint = calib_fingerprint(self.model, film=film)
+            self._active = None
+            return result
+
     def run(
         self,
         *,
@@ -842,6 +880,8 @@ class Calibrator:
             raise ValueError(f"Unsupported mode {mode!r}")
 
         method = "infrared" if mode == "infrared" else "transparency"
+        if isinstance(self.model, Model7200) and method == "infrared":
+            raise CalibrationError("The original OpticFilm 7200 supports visible-light calibration only")
         # Match scan geometry keys so apply is 1:1 for full-TA (or given area).
         scan_geo = geometry if geometry is not None else compute_geometry(resolution, model=self.model, area=area)
         resolution = scan_geo.resolution
@@ -849,19 +889,16 @@ class Calibrator:
             # GL128 IR is the calibration every IR scan runs before its IR pass
             # (IR AFE + IR white strip). It is never cached: the IR pass re-measures.
             return self._gl128_infrared_entry(scan_geo)
-        existing = self.cache.find(
-            method=method,
-            resolution=resolution,
-            startx=scan_geo.startx,
-            pixels=scan_geo.pixels,
-        )
-        if existing is not None and not force and (not existing.asic_shading or existing.has_asic_blob):
+        existing = None if force else self._cached_entry(method, scan_geo)
+        if existing is not None:
             logger.info(
                 "Using cached calib method=%s dpi=%d pixels=%d",
                 method,
                 resolution,
                 scan_geo.pixels,
             )
+            if isinstance(self.model, Model7200):
+                self._apply_host_afe(existing)
             self._active = existing
             if (
                 existing.has_asic_blob
@@ -893,7 +930,16 @@ class Calibrator:
         # OpticFilm ADI FESET uses table defaults (SANE skip). When dichotomy
         # applies, measure strip means via a stationary capture.
         search = getattr(self.asic, "search_afe", None)
-        if callable(search):
+        if isinstance(self.model, Model7200):
+            if force or self._gl842_afe is None:
+                self.calibrate_analogue(film=self._gl842_film)
+            else:
+                from pyopticfilm.asic.gl842 import Gl842
+
+                if not isinstance(self.asic, Gl842):
+                    raise CalibrationError("OpticFilm 7200 analogue calibration requires a GL842")
+                self.asic.apply_afe_frontend(self._gl842_afe, method=method, resolution=resolution)
+        elif callable(search):
             measure = None
             applicable = getattr(self.asic, "afe_dichotomy_applicable", None)
             if callable(applicable) and applicable():
@@ -966,6 +1012,12 @@ class Calibrator:
             label="white",
         )
         _safe_home()
+
+        if isinstance(self.model, Model7200):
+            if dark.shape != (scan_geo.pixels, 3) or white.shape != dark.shape:
+                raise CalibrationError("OpticFilm 7200 shading references must cover every delivered RGB column")
+            if np.any(white <= dark) or np.any(white == 65535):
+                raise CalibrationError("OpticFilm 7200 shading has a saturated or unresponsive reference column")
 
         if (mode != "infrared" or ir_dark) and not is_gl128:
             dark_mean = float(dark.mean())
