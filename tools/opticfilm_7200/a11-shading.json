@@ -1,0 +1,260 @@
+{
+  "synthetic_samples": 282,
+  "synthetic_dark_smoothing_samples": 4956,
+  "enhanced_postgain": [
+    {
+      "base_afe_gain_codes": [
+        0,
+        0,
+        0
+      ],
+      "requested_postgain_pct": [
+        160,
+        120,
+        110
+      ],
+      "image_afe_gain_codes": [
+        28,
+        12,
+        6
+      ],
+      "residual_shading_pct": [
+        101,
+        101,
+        101
+      ]
+    },
+    {
+      "base_afe_gain_codes": [
+        32,
+        8,
+        18
+      ],
+      "requested_postgain_pct": [
+        160,
+        120,
+        110
+      ],
+      "image_afe_gain_codes": [
+        48,
+        19,
+        23
+      ],
+      "residual_shading_pct": [
+        101,
+        100,
+        100
+      ]
+    },
+    {
+      "base_afe_gain_codes": [
+        46,
+        23,
+        32
+      ],
+      "requested_postgain_pct": [
+        160,
+        120,
+        110
+      ],
+      "image_afe_gain_codes": [
+        57,
+        31,
+        35
+      ],
+      "residual_shading_pct": [
+        101,
+        102,
+        102
+      ]
+    },
+    {
+      "base_afe_gain_codes": [
+        63,
+        63,
+        63
+      ],
+      "requested_postgain_pct": [
+        160,
+        120,
+        110
+      ],
+      "image_afe_gain_codes": [
+        63,
+        63,
+        63
+      ],
+      "residual_shading_pct": [
+        160,
+        120,
+        110
+      ]
+    }
+  ],
+  "captures": [
+    {
+      "capture": "live-strips",
+      "matched_samples": 31206,
+      "median_a11_dark_rgb": [
+        114.0,
+        281.0,
+        303.0
+      ],
+      "median_a11_white_rgb": [
+        51407.0,
+        44535.0,
+        42863.5
+      ],
+      "median_reference_rows": 283,
+      "held_out_white_rows": 24,
+      "a11_filter": {
+        "absolute_residual_p95_pct": [
+          2.9166,
+          2.4551,
+          2.3395
+        ],
+        "absolute_right_101_p95_pct": [
+          3.8902,
+          2.884,
+          2.1585
+        ],
+        "median_column_absolute_residual_p95_pct": [
+          2.332,
+          2.1427,
+          1.7056
+        ],
+        "median_column_absolute_right_101_p95_pct": [
+          2.7884,
+          1.9848,
+          1.2079
+        ]
+      },
+      "a11_trimmed_mean_only": {
+        "absolute_residual_p95_pct": [
+          2.9166,
+          2.4545,
+          2.3386
+        ],
+        "absolute_right_101_p95_pct": [
+          3.8904,
+          2.8839,
+          2.1599
+        ],
+        "median_column_absolute_residual_p95_pct": [
+          2.3317,
+          2.1416,
+          1.7049
+        ],
+        "median_column_absolute_right_101_p95_pct": [
+          2.7889,
+          1.9855,
+          1.2079
+        ]
+      },
+      "previous_median": {
+        "absolute_residual_p95_pct": [
+          2.141,
+          2.3201,
+          2.2082
+        ],
+        "absolute_right_101_p95_pct": [
+          2.4911,
+          3.0884,
+          2.6353
+        ],
+        "median_column_absolute_residual_p95_pct": [
+          1.098,
+          1.8698,
+          1.5049
+        ],
+        "median_column_absolute_right_101_p95_pct": [
+          1.3967,
+          2.0802,
+          1.6435
+        ]
+      }
+    },
+    {
+      "capture": "live-fresh",
+      "matched_samples": 31206,
+      "median_a11_dark_rgb": [
+        114.0,
+        281.0,
+        303.0
+      ],
+      "median_a11_white_rgb": [
+        51139.5,
+        42735.5,
+        41499.5
+      ],
+      "median_reference_rows": 283,
+      "held_out_white_rows": 24,
+      "a11_filter": {
+        "absolute_residual_p95_pct": [
+          2.6992,
+          1.7899,
+          2.0536
+        ],
+        "absolute_right_101_p95_pct": [
+          3.7746,
+          1.6521,
+          1.8075
+        ],
+        "median_column_absolute_residual_p95_pct": [
+          1.9751,
+          1.0244,
+          1.124
+        ],
+        "median_column_absolute_right_101_p95_pct": [
+          2.513,
+          0.6558,
+          0.6823
+        ]
+      },
+      "a11_trimmed_mean_only": {
+        "absolute_residual_p95_pct": [
+          2.6995,
+          1.7894,
+          2.0532
+        ],
+        "absolute_right_101_p95_pct": [
+          3.7749,
+          1.6525,
+          1.8081
+        ],
+        "median_column_absolute_residual_p95_pct": [
+          1.9758,
+          1.0262,
+          1.1247
+        ],
+        "median_column_absolute_right_101_p95_pct": [
+          2.5124,
+          0.6546,
+          0.6823
+        ]
+      },
+      "previous_median": {
+        "absolute_residual_p95_pct": [
+          2.1451,
+          2.0125,
+          2.0092
+        ],
+        "absolute_right_101_p95_pct": [
+          2.6237,
+          2.4394,
+          2.1728
+        ],
+        "median_column_absolute_residual_p95_pct": [
+          1.0661,
+          1.3863,
+          1.1173
+        ],
+        "median_column_absolute_right_101_p95_pct": [
+          1.4013,
+          1.5089,
+          1.1623
+        ]
+      }
+    }
+  ]
+}

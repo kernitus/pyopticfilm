@@ -1,0 +1,117 @@
+{
+  "source": "ScndrvU.drv A11 x86 with synthetic clock, configuration and USB register state",
+  "remaining_warmup": [
+    {
+      "setting_seconds": 60,
+      "ignition_tick_ms": 0,
+      "now_ms": 100000,
+      "remaining_ms": 60000
+    },
+    {
+      "setting_seconds": 60,
+      "ignition_tick_ms": 100000,
+      "now_ms": 112000,
+      "remaining_ms": 48000
+    },
+    {
+      "setting_seconds": 60,
+      "ignition_tick_ms": 100000,
+      "now_ms": 160000,
+      "remaining_ms": 0
+    },
+    {
+      "setting_seconds": 60,
+      "ignition_tick_ms": 100000,
+      "now_ms": 165000,
+      "remaining_ms": 0
+    },
+    {
+      "setting_seconds": 60,
+      "ignition_tick_ms": 100000,
+      "now_ms": 90000,
+      "remaining_ms": 60000
+    },
+    {
+      "setting_seconds": null,
+      "ignition_tick_ms": 0,
+      "now_ms": 100000,
+      "remaining_ms": 30000
+    }
+  ],
+  "ignition": [
+    {
+      "previous_tick_ms": 0,
+      "now_ms": 112000,
+      "source": 1,
+      "requested_source": 1,
+      "lamp_lit": false,
+      "power_requested": true,
+      "new_tick_ms": 112000
+    },
+    {
+      "previous_tick_ms": 100000,
+      "now_ms": 112000,
+      "source": 1,
+      "requested_source": 1,
+      "lamp_lit": true,
+      "power_requested": true,
+      "new_tick_ms": 100000
+    },
+    {
+      "previous_tick_ms": 100000,
+      "now_ms": 112000,
+      "source": 0,
+      "requested_source": 1,
+      "lamp_lit": true,
+      "power_requested": true,
+      "new_tick_ms": 112000
+    },
+    {
+      "previous_tick_ms": 100000,
+      "now_ms": 112000,
+      "source": 1,
+      "requested_source": 1,
+      "lamp_lit": true,
+      "power_requested": false,
+      "new_tick_ms": 0
+    }
+  ],
+  "timer": [
+    {
+      "config_minutes": 0,
+      "reg03_before": "0xbf",
+      "reg03_after": "0x3f"
+    },
+    {
+      "config_minutes": 0,
+      "reg03_before": "0xaf",
+      "reg03_after": "0x2f"
+    },
+    {
+      "config_minutes": 5,
+      "reg03_before": "0xbf",
+      "reg03_after": "0xb5"
+    }
+  ],
+  "close": [
+    {
+      "lamp_on_at_exit": true,
+      "register_writes": [],
+      "shared_ignition_tick_after_close": 0
+    },
+    {
+      "lamp_on_at_exit": false,
+      "register_writes": [
+        [
+          3,
+          16
+        ],
+        [
+          3,
+          0
+        ]
+      ],
+      "shared_ignition_tick_after_close": 0
+    }
+  ]
+}
