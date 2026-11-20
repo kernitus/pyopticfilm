@@ -85,7 +85,9 @@ def default_cache_path() -> Path:
     return Path.home() / ".cache" / "pyopticfilm" / "calib_v2.json"
 
 
-def calib_fingerprint(model: object, *, film: Literal["negative", "positive"] = "negative") -> str:
+def calib_fingerprint(
+    model: object, *, film: Literal["negative", "positive"] = "negative", a11_shading_filter: bool = False
+) -> str:
     """Hash of what a cached table depends on besides the scan window.
 
     Model identity, exposure, the boot registers and the per-scan sensor
@@ -115,6 +117,8 @@ def calib_fingerprint(model: object, *, film: Literal["negative", "positive"] = 
             sorted(model.register_dpiset_by_dpi.items()),
             sorted(model.output_pixel_offset_by_dpi.items()),
         ]
+        if a11_shading_filter:
+            parts["a11_shading_filter"] = [64, 4, 4, 100, 64, model.motor_base_ydpi]
     digest = hashlib.sha1(json.dumps(parts, sort_keys=True).encode("utf-8"), usedforsecurity=False)
     return digest.hexdigest()[:16]
 
@@ -394,6 +398,7 @@ class Calibrator:
         self._analogue_lock = Lock()
         self._gl842_film: Literal["negative", "positive"] = "negative"
         self._gl842_afe: AfeFrontend | None = None
+        self._a11_shading_filter = False
         #: Entry whose AHB blob is currently loaded in ASIC DVDSET RAM (may lag
         #: ``_active`` when :meth:`find_for_scan` points at a different window).
         self._loaded_asic_shading: CalibEntry | None = None
@@ -403,6 +408,21 @@ class Calibrator:
     @property
     def cache_path(self) -> Path | None:
         return self.cache.path
+
+    def set_a11_shading_filter(self, enabled: bool) -> None:
+        """Select Plustek's 64-row trimmed mean for subsequent 7200 shading captures."""
+        if not isinstance(self.model, Model7200):
+            raise CalibrationError("The A11 shading filter requires an original OpticFilm 7200")
+        self._a11_shading_filter = enabled
+        self.cache.fingerprint = calib_fingerprint(
+            self.model, film=self._gl842_film, a11_shading_filter=enabled
+        )
+        self._active = None
+
+    @property
+    def gl842_film(self) -> Literal["negative", "positive"]:
+        """Film medium selected for the original OpticFilm 7200 analogue frontend."""
+        return self._gl842_film
 
     def should_apply_host_calib(self) -> bool:
         """False when the active entry is ASIC-shading (or prefer flag + ready)."""
@@ -922,7 +942,9 @@ class Calibrator:
             result = calibrate_parked(asic, film=film)
             self._gl842_film = film
             self._gl842_afe = result
-            self.cache.fingerprint = calib_fingerprint(self.model, film=film)
+            self.cache.fingerprint = calib_fingerprint(
+                self.model, film=film, a11_shading_filter=self._a11_shading_filter
+            )
             self._active = None
             return result
 
@@ -1009,13 +1031,17 @@ class Calibrator:
         # applies, measure strip means via a stationary capture.
         search = getattr(self.asic, "search_afe", None)
         if gl842 is not None:
-            if force or self._gl842_afe is None:
-                self.calibrate_analogue(film=self._gl842_film)
-            else:
-                from pyopticfilm.asic.gl842 import Gl842
+            from pyopticfilm.asic.gl842 import Gl842
 
-                if not isinstance(self.asic, Gl842):
-                    raise CalibrationError("OpticFilm 7200 analogue calibration requires a GL842")
+            if not isinstance(self.asic, Gl842):
+                raise CalibrationError("OpticFilm 7200 analogue calibration requires a GL842")
+            if force or self._gl842_afe is None:
+                # A11 begins warming before calibration. Keep the same on-time
+                # after the analogue probe so the white strip can reuse it.
+                with self.asic.preserve_lamp(on_success=False):
+                    self.asic.lamp_on()
+                    self.calibrate_analogue(film=self._gl842_film)
+            else:
                 self.asic.apply_afe_frontend(self._gl842_afe, method=method, resolution=resolution)
         elif callable(search):
             measure = None
@@ -1183,8 +1209,8 @@ class Calibrator:
                 stagger_phase=scan_geo.stagger_phase,
             )
             if resolution == 3600:
-                # Both captures use a 5201-column sensor strip including the
-                # dark margin. The first 283 of the 307 rows feed the median.
+                # Both captures use the recorded 5201-column sensor strip,
+                # including its dark margin and trailing alignment rows.
                 return replace(
                     calib_geo,
                     pixels=_GL842_STRIP_PIXELS,
@@ -1311,11 +1337,13 @@ class Calibrator:
 
         assert isinstance(session, ScanSession)  # Gl128ScanSession is a subclass
         self.asic.set_scan_method(method)
-        if lamp_on:
-            self.asic.lamp_on()
-        else:
-            self.asic.lamp_off()
-        time.sleep(settle_s)
+        if not isinstance(self.model, Model7200):
+            # GL842 owns lamp stability and preserves the on-time during a dark capture.
+            if lamp_on:
+                self.asic.lamp_on()
+            else:
+                self.asic.lamp_off()
+            time.sleep(settle_s)
 
         raw = session.acquire_raw(
             geometry,
@@ -1324,8 +1352,17 @@ class Calibrator:
             start_motor=start_motor,
         )
         # Raw linear columns: the film-base stretch would lift dark to white's peak.
+        if self._a11_shading_filter:
+            from pyopticfilm.scan.shading_gl842 import A11_SHADING_ROWS, reduce_shading_rows, smooth_dark_reference
+
+            raw_window = replace(
+                geometry, leading_lines=0, optical_line_count=min(A11_SHADING_ROWS, geometry.optical_line_count)
+            )
+            profile = reduce_shading_rows(self.pipeline.decode_rgb(raw, geometry=raw_window))
+            if lamp_on:
+                return profile
+            return smooth_dark_reference(profile, alternate_columns=geometry.resolution == self.model.motor_base_ydpi)
         if isinstance(self.model, Model7200) and geometry.resolution == 3600:
-            # Reduce raw sensor rows with no image alignment for shading.
             rgb = self.pipeline.decode_rgb(raw, geometry=geometry)[: geometry.lines]
         else:
             rgb = self.pipeline.assemble(raw, geometry, expose_base=False)

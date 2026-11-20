@@ -23,7 +23,8 @@ from pyopticfilm.usb.fake import MockScannerTransport
 _FRONTEND = AfeFrontend(offsets=(265, 1, 260), gains=(32, 8, 18))
 
 
-def test_gl842_first_crop_uses_full_strip_and_reuses_matching_columns(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("a11_filter", "level"), [(False, 141), (True, 31)])
+def test_gl842_first_crop_uses_full_strip_and_reuses_matching_columns(monkeypatch, tmp_path, a11_filter, level):
     monkeypatch.setattr(calibrate, "time", SimpleNamespace(sleep=lambda _delay: None, time=lambda: 42))
     monkeypatch.setattr(Gl842, "home", lambda _asic: None)
 
@@ -65,20 +66,30 @@ def test_gl842_first_crop_uses_full_strip_and_reuses_matching_columns(monkeypatc
     geometry = compute_geometry(3600, model=MODEL_7200, area=area)
     full_geometry = compute_geometry(3600, model=MODEL_7200)
     first = (geometry.pixel_startx - 20) // 2
+    expected_dark = dark + level
+    if a11_filter:
+        # This smooth gradient stays inside the 64-count cutoff at every column.
+        expected_dark = np.array([
+            expected_dark[column : column + 200 : 2].mean(axis=0) for column in range(len(dark))
+        ], dtype=np.uint16)
     with Scanner.open_fake(MODEL_7200, transport, calib_cache=cache_path) as scanner:
         scanner.asic._initialized = True
+        scanner.calibrator.set_a11_shading_filter(a11_filter)
         crop = scanner.calibrate(resolution=3600, area=area)
-        np.testing.assert_array_equal(crop.dark, dark[first : first + geometry.pixels] + 141)
-        np.testing.assert_array_equal(crop.white, white[first : first + geometry.pixels] + 141)
+        np.testing.assert_array_equal(crop.dark, expected_dark[first : first + geometry.pixels])
+        np.testing.assert_array_equal(crop.white, white[first : first + geometry.pixels] + level)
 
         full = scanner.calibrate(resolution=3600)
-        np.testing.assert_array_equal(full.dark, dark[99:] + 141)
-        np.testing.assert_array_equal(full.white, white[99:] + 141)
+        np.testing.assert_array_equal(full.dark, expected_dark[99:])
+        np.testing.assert_array_equal(full.white, white[99:] + level)
         assert captures == [False, True]
         assert crop.startx == geometry.startx
         assert full.startx == full_geometry.startx
 
     reloaded = Calibrator(None, model=MODEL_7200, cache_path=cache_path, reuse_saved=True)
+    reloaded.set_a11_shading_filter(not a11_filter)
+    assert reloaded.find_for_scan(method="transparency", geometry=geometry) is None
+    reloaded.set_a11_shading_filter(a11_filter)
     selected = reloaded.find_for_scan(method="transparency", geometry=geometry)
     assert selected is not None
     np.testing.assert_array_equal(selected.white, crop.white)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from math import ceil
 
 import numpy as np
@@ -138,68 +138,67 @@ def parked_reference(asic: Gl842) -> Iterator[Callable[[bool], NDArray[np.uint16
 
     setup = _probe_registers(asic)
     original = {address: read(address) for address in setup}
-    lamp_register = read(_REG.REG_0x03)
-    # Match the transparency lamp control recorded in the strip capture.
-    lamp_on_register = asic.model.boot_register_map()[_REG.REG_0x03]
     changed: list[int] = []
-    last_lamp: bool | None = None
+    dark_phase = ExitStack()
+    dark_active = False
+    white_stable = False
     active = False
 
     def sample(lamp_on: bool) -> NDArray[np.uint16]:
-        nonlocal last_lamp
+        nonlocal dark_active, white_stable
         if not active:
             raise CalibrationError("OpticFilm 7200 calibration reference is closed")
         _require_parked(protocol)
-        if lamp_on != last_lamp:
-            value = lamp_on_register if lamp_on else lamp_on_register & ~_REG.LAMPPWR
-            write(_REG.REG_0x03, value)
-        if not lamp_on:
-            if last_lamp is not False:
-                time.sleep(_LAMP_OFF_SETTLE_S)
-            # Sensor coordinates 20 through 51 are 32 native shielded sites.
-            shielded = _read_line(protocol)[:_SHIELDED_PIXELS]
-            last_lamp = False
-            return shielded
-        if last_lamp is True:
-            return _read_line(protocol)[_FIRST_ACTIVE_PIXEL:]
-        # Use the AFE settings for this measurement on each warm-up line.
-        # Match the 0.5 percent adjacent-line stability check used by SANE.
-        time.sleep(_LAMP_ON_SETTLE_S)
-        previous = 0
-        for _ in range(_WARMUP_ATTEMPTS):
-            line = _read_line(protocol)[_FIRST_ACTIVE_PIXEL:]
-            total = int(line.sum(dtype=np.uint64))
-            if total and abs(total - previous) < total * 0.005:
-                last_lamp = True
-                return line
-            previous = total
-            time.sleep(1)
-        raise CalibrationError("OpticFilm 7200 lamp readings did not stabilise")
+        if lamp_on:
+            dark_phase.close()
+            dark_active = False
+            asic.lamp_on()
+            asic.wait_for_lamp()
+            if white_stable:
+                return _read_line(protocol)[_FIRST_ACTIVE_PIXEL:]
+            # Retain SANE's optical stability check after the A11 timed warm-up.
+            time.sleep(_LAMP_ON_SETTLE_S)
+            previous = 0
+            for _ in range(_WARMUP_ATTEMPTS):
+                line = _read_line(protocol)[_FIRST_ACTIVE_PIXEL:]
+                total = int(line.sum(dtype=np.uint64))
+                if total and abs(total - previous) < total * 0.005:
+                    white_stable = True
+                    return line
+                previous = total
+                time.sleep(1)
+            raise CalibrationError("OpticFilm 7200 lamp readings did not stabilise")
+        white_stable = False
+        if not dark_active:
+            dark_phase.enter_context(asic.preserve_lamp())
+            asic.lamp_off()
+            time.sleep(_LAMP_OFF_SETTLE_S)
+            dark_active = True
+        # Sensor coordinates 20 through 51 are 32 native shielded sites.
+        return _read_line(protocol)[:_SHIELDED_PIXELS]
 
-    try:
-        write(_REG.REG_0x02, 0)
-        if asic._reg_cache:
-            asic._reg_cache[_REG.REG_0x02] = 0
-        for address, value in setup.items():
-            if original[address] != value:
-                changed.append(address)
-                write(address, value)
-        active = True
-        yield sample
-    finally:
-        active = False
-        # Even if a register write fails, still restore the lamp and optical
-        # banks and clear SCAN. The motor stays disabled.
-        errors = []
-        restore = {
-            _REG.REG_0x01: original[_REG.REG_0x01],
-            _REG.REG_0x03: lamp_register,
-        }
-        restore.update((address, original[address]) for address in reversed(changed))
-        for address, value in restore.items():
-            try:
-                write(address, value)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
-        if errors:
-            raise ExceptionGroup("OpticFilm 7200 calibration could not restore scanner registers", errors)
+    with asic.preserve_lamp(), dark_phase:
+        try:
+            write(_REG.REG_0x02, 0)
+            if asic._reg_cache:
+                asic._reg_cache[_REG.REG_0x02] = 0
+            for address, value in setup.items():
+                if original[address] != value:
+                    changed.append(address)
+                    write(address, value)
+            active = True
+            yield sample
+        finally:
+            active = False
+            # Even if a register write fails, still restore the lamp and optical
+            # banks and clear SCAN. The motor stays disabled.
+            errors = []
+            restore = {_REG.REG_0x01: original[_REG.REG_0x01]}
+            restore.update((address, original[address]) for address in reversed(changed))
+            for address, value in restore.items():
+                try:
+                    write(address, value)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+            if errors:
+                raise ExceptionGroup("OpticFilm 7200 calibration could not restore scanner registers", errors)

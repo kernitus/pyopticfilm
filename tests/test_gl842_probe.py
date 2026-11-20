@@ -10,7 +10,7 @@ import pytest
 from pyopticfilm.asic.gl842 import Gl842
 from pyopticfilm.device.model_7200 import MODEL_7200
 from pyopticfilm.exceptions import CalibrationError, UsbError
-from pyopticfilm.scan import probe_gl842
+from pyopticfilm.scan import lamp_gl842, probe_gl842
 from pyopticfilm.usb.fake import FakeUsbTransport
 from pyopticfilm.usb.protocol import VALUE_BUFFER, GenesysUsbProtocol
 
@@ -23,8 +23,11 @@ class ParkedTransport(FakeUsbTransport):
         self.announced = 0
         self.empty_read = False
         self.stall_fifo = False
+        self.unstable_lamp = False
 
     def _after_register_write(self, addr, value):
+        if addr == 0x03:
+            self.registers[0x41] = (self.registers[0x41] & ~0x04) | (0x04 if value & 0x10 else 0)
         if addr == 0x02:
             assert value == 0
         if addr == 0x0F:
@@ -36,8 +39,9 @@ class ParkedTransport(FakeUsbTransport):
             self.registers[0x41] &= ~0x40
             self.registers[0x44] = 1
             if self.registers[0x03] & 0x10:
-                # Start dim, then stabilise. The warm-up throws away the first two lines.
                 level = 1200 if not self.white else 33000
+                if self.unstable_lamp and len(self.white) % 2 == 0:
+                    level = 1200
                 self.white.append(level)
                 levels = np.tile((level, level + 1, level + 2), (5201, 1)).astype("<u2")
                 levels[:99] = 230
@@ -81,7 +85,9 @@ def parked(monkeypatch):
         nonlocal elapsed
         elapsed += seconds
 
-    monkeypatch.setattr(probe_gl842, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
+    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+    monkeypatch.setattr(probe_gl842, "time", clock)
+    monkeypatch.setattr(lamp_gl842, "time", clock)
     transport = ParkedTransport()
     return Gl842(GenesysUsbProtocol(transport), MODEL_7200), transport
 
@@ -103,6 +109,14 @@ def test_stationary_probe_reads_shielded_dark_and_stable_white_and_restores_sett
     assert len(transport.white) == 4
     assert len(transport.dark) == 2
     assert transport.registers == original | {0x02: 0, 0x0F: 0, 0x44: 0}
+
+
+def test_stationary_probe_rejects_a_reference_that_never_stabilises(parked):
+    asic, transport = parked
+    transport.unstable_lamp = True
+    with pytest.raises(CalibrationError, match="did not stabilise"), probe_gl842.parked_reference(asic) as sample:
+        sample(True)
+    assert transport.registers[0x03] == 0xAF
 
 
 def test_stationary_probe_recovers_from_empty_usb_read(parked):

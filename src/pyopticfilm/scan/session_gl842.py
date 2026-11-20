@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from math import ceil
 from threading import Event
 
 from pyopticfilm.asic.gl842 import Gl842
@@ -16,7 +17,9 @@ from pyopticfilm.device.sensor_lookup import sensor_regs_for
 from pyopticfilm.exceptions import MotorTimeoutError, ScanError, UsbError
 from pyopticfilm.logging import get_logger
 from pyopticfilm.scan.calibrate import Calibrator
+from pyopticfilm.scan.exposure_gl842 import A11_ENHANCED_DPI, A11_ENHANCED_LPERIOD, timing_registers_7200
 from pyopticfilm.scan.geometry import ScanGeometry, compute_calib_geometry, compute_geometry
+from pyopticfilm.scan.lamp_gl842 import disable_lamp_timer
 from pyopticfilm.scan.session import ScanSession
 
 logger = get_logger(__name__)
@@ -67,39 +70,48 @@ class Gl842ScanSession(ScanSession):
         self._check_cancel(cancel)
         self._validate_geometry(geometry)
 
-        # SANE's white strip starts after one short move from the home switch.
-        # The stationary dark strip follows a second short move.
-        half_steps_per_line = self.model.motor_base_ydpi * 2 // geometry.resolution
-        scanned_half_steps = geometry.optical_line_count * half_steps_per_line
-        if geometry.disable_buffer_full_move:
-            reference_position = move_to_reference(self.asic, cancel=cancel, repeats=1 if lamp_on else 2)
-            return_bound = max(
-                _REFERENCE_HOME_HALF_STEPS,
-                reference_position + (scanned_half_steps if start_motor else 0) + _RETURN_RESERVE_HALF_STEPS,
-            )
-        else:
-            return_bound = geometry.starty * 2 + scanned_half_steps + _RETURN_RESERVE_HALF_STEPS
-            prepare_image_origin(self.asic, cancel=cancel)
+        with self.asic.preserve_lamp(on_success=not lamp_on):
+            self.asic.set_scan_method(method)
+            if lamp_on:
+                self.asic.lamp_on()
+                self.asic.wait_for_lamp(cancel)
+            else:
+                self.asic.lamp_off()
+                time.sleep(0.2)  # Existing dark reference settle interval.
 
-        try:
-            self._check_cancel(cancel)
-            raw = super().acquire_raw(
-                geometry,
-                method=method,
-                lamp_on=lamp_on,
-                start_motor=start_motor,
-                progress=progress,
-                cancel=cancel,
-            )
-        except BaseException:
-            # Preserve the capture error if communications have also failed.
+            # SANE's white strip starts after one short move from the home switch.
+            # The stationary dark strip follows a second short move.
+            half_steps_per_line = self.model.motor_base_ydpi * 2 // geometry.resolution
+            scanned_half_steps = geometry.optical_line_count * half_steps_per_line
+            if geometry.disable_buffer_full_move:
+                reference_position = move_to_reference(self.asic, cancel=cancel, repeats=1 if lamp_on else 2)
+                return_bound = max(
+                    _REFERENCE_HOME_HALF_STEPS,
+                    reference_position + (scanned_half_steps if start_motor else 0) + _RETURN_RESERVE_HALF_STEPS,
+                )
+            else:
+                return_bound = geometry.starty * 2 + scanned_half_steps + _RETURN_RESERVE_HALF_STEPS
+                prepare_image_origin(self.asic, cancel=cancel)
+
             try:
-                return_home(self.asic, max_half_steps=return_bound)
-            except Exception:
-                logger.exception("OpticFilm 7200 could not return home after interrupted capture")
-            raise
-        return_home(self.asic, max_half_steps=return_bound)
-        return raw
+                self._check_cancel(cancel)
+                raw = super().acquire_raw(
+                    geometry,
+                    method=method,
+                    lamp_on=lamp_on,
+                    start_motor=start_motor,
+                    progress=progress,
+                    cancel=cancel,
+                )
+            except BaseException:
+                # Preserve the capture error if communications have also failed.
+                try:
+                    return_home(self.asic, max_half_steps=return_bound)
+                except Exception:
+                    logger.exception("OpticFilm 7200 could not return home after interrupted capture")
+                raise
+            return_home(self.asic, max_half_steps=return_bound)
+            return raw
 
     def _validate_geometry(self, geometry: ScanGeometry) -> None:
         if geometry.resolution not in self.model.resolutions_dpi:
@@ -112,6 +124,9 @@ class Gl842ScanSession(ScanSession):
         )
 
         full = compute_geometry(geometry.resolution, model=self.model)
+        enhanced = geometry.exposure_lperiod == A11_ENHANCED_LPERIOD
+        if enhanced and (geometry.resolution != A11_ENHANCED_DPI or geometry.disable_buffer_full_move):
+            raise ScanError("OpticFilm 7200 Colour Enhancement requires a 3600 dpi image capture")
         min_sensor_x = full.pixel_startx
         scanned_half_steps = geometry.optical_line_count * (self.model.motor_base_ydpi * 2 // geometry.resolution)
         position_half_steps = 2 * geometry.starty
@@ -146,7 +161,7 @@ class Gl842ScanSession(ScanSession):
             or geometry.lincnt_register != geometry.optical_line_count
             or geometry.optical_line_count < required_rows
             or geometry.register_dpiset != full.register_dpiset
-            or geometry.exposure_lperiod != full.exposure_lperiod
+            or (not enhanced and geometry.exposure_lperiod != full.exposure_lperiod)
         ):
             raise ScanError("Invalid OpticFilm 7200 RGB16 scan window")
         if far_half_steps + _RETURN_RESERVE_HALF_STEPS > MAX_HOME_HALF_STEPS:
@@ -167,13 +182,12 @@ class Gl842ScanSession(ScanSession):
 
         cache[0x01] = regs.SHDAREA
         cache[0x02] = 0
-        cache[0x03] = (cache[0x03] | regs.XPASEL) & ~0x50
+        cache[0x03] = disable_lamp_timer((cache[0x03] | regs.XPASEL) & ~(0x40 | regs.LAMPPWR))
         if self._lamp_requested:
             cache[0x03] |= regs.LAMPPWR
         cache[0x04] = 0x62  # RGB16 from the AD9826
         cache[0x05] = 0x40  # 1200 hardware DPI, gamma off
-        for address in (0x10, 0x12, 0x14):
-            self._set16(cache, address, 0x2B00)
+        cache.update(timing_registers_7200(geometry.exposure_lperiod))
         cache[0x2E] = cache[0x2F] = 0x7F
 
         self._set24(cache, 0x25, geometry.lincnt_register)
@@ -182,13 +196,14 @@ class Gl842ScanSession(ScanSession):
         self._set16(cache, 0x32, geometry.pixel_endx)
         cache[0x34] = geometry.dummy_pixel
         self._set24(cache, 0x35, geometry.line_bytes)
-        self._set16(cache, 0x38, geometry.exposure_lperiod)
         self._lperiod = geometry.exposure_lperiod
 
         profile = self.model.motor_profile
         scan = create_scan_slope_table(
             ydpi=geometry.resolution,
-            exposure=geometry.exposure_lperiod,
+            # A11 motor prep (0x10016038) uses the register word. TGTime
+            # already lengthens the hardware clock for both CCD and motor.
+            exposure=(cache[0x38] << 8) | cache[0x39],
             base_ydpi=self.model.motor_base_ydpi,
             step_multiplier=_STEPS_PER_TABLE_ENTRY,
             profile=profile,
@@ -291,6 +306,10 @@ class Gl842ScanSession(ScanSession):
 
         total = geometry.total_bytes
         block_bytes = total if geometry.disable_buffer_full_move else _IMAGE_BLOCK_LINES * geometry.line_bytes
+        base_period = self.model.exposure_lperiod
+        # A bulk request may wait on the CCD. Preserve the existing allowance
+        # per optical line when the effective A11 period is longer.
+        bulk_timeout_ms = ceil(_BULK_TIMEOUT_MS * max(1.0, geometry.exposure_lperiod / base_period))
         protocol = self.asic.protocol
         raw = bytearray()
         while len(raw) < total:
@@ -302,7 +321,7 @@ class Gl842ScanSession(ScanSession):
             try:
                 while pending:
                     self._check_cancel(cancel)
-                    data = protocol.bulk_read_chunk(pending, timeout_ms=_BULK_TIMEOUT_MS)
+                    data = protocol.bulk_read_chunk(pending, timeout_ms=bulk_timeout_ms)
                     if len(data) > pending:
                         raise UsbError("OpticFilm 7200 returned more bytes than its FIFO request")
                     pending -= len(data)

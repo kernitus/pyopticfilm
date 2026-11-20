@@ -7,7 +7,9 @@ Boot sequences ported from SANE genesys ``gl842.cpp`` (7200 path).
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from threading import Event
 
 from pyopticfilm.asic.gl845 import Gl845
 from pyopticfilm.device.model_7200 import MODEL_7200
@@ -15,6 +17,7 @@ from pyopticfilm.device.protocol import FilmModel, ScanMethod
 from pyopticfilm.device.sensor_lookup import frontend_regs_for
 from pyopticfilm.exceptions import AsicError
 from pyopticfilm.logging import get_logger
+from pyopticfilm.scan import lamp_gl842
 from pyopticfilm.scan.calib_gl128 import AFE_GAIN_MAX, AFE_OFFSET_MAX, AFE_OFFSET_SIGN, AfeFrontend
 from pyopticfilm.usb.protocol import GenesysUsbProtocol
 
@@ -29,6 +32,68 @@ class Gl842(Gl845):
     def __init__(self, protocol: GenesysUsbProtocol, model: FilmModel = MODEL_7200) -> None:
         super().__init__(protocol, model)
         protocol.use_legacy_registers()
+        self._lamp_on_since: float | None = None
+
+    @property
+    def lamp_warmup_started(self) -> bool:
+        return self._lamp_on_since is not None
+
+    def _write_lamp(self, value: int, previous: int) -> None:
+        address = self.registers.REG_0x03
+        if previous != value:
+            self.protocol.write_register(address, value, timeout_ms=400)
+        self._reg_cache[address] = value
+
+    def lamp_on(self) -> None:
+        """Start or continue warming the transparency lamp with A11's timer setting."""
+        if self._scan_method == "infrared":
+            raise AsicError(f"{self.model.model} does not support infrared")
+        control = self.registers.REG_0x03
+        power = self.registers.LAMPPWR
+        source = self.registers.XPASEL
+        previous = self.protocol.read_register(control, timeout_ms=400)
+        # The current lamp must be lit before an existing on-time is reusable.
+        known_on = previous & power and previous & source and self.read_status().is_lamp_on
+        self._write_lamp(lamp_gl842.disable_lamp_timer(previous | power | source), previous)
+        if self._lamp_on_since is None or not known_on:
+            self._lamp_on_since = lamp_gl842.time.monotonic()
+
+    def lamp_off(self) -> None:
+        """Switch off the lamp and forget its warm-up time."""
+        previous = self.protocol.read_register(self.registers.REG_0x03, timeout_ms=400)
+        self._write_lamp(previous & ~self.registers.LAMPPWR, previous)
+        self._lamp_on_since = None
+
+    def wait_for_lamp(self, cancel: Event | None = None) -> None:
+        """Wait for the remainder of A11's warm-up interval and confirm light."""
+        lamp_gl842.wait_for_warmup(self._lamp_on_since, cancel)
+        if not self.read_status().is_lamp_on:
+            self._lamp_on_since = None
+            raise AsicError("OpticFilm 7200 reported the lamp off after warm-up")
+
+    @contextmanager
+    def preserve_lamp(self, *, on_success: bool = True) -> Iterator[None]:
+        """Save lamp selection, power and on-time for a temporary capture or failure."""
+        address = self.registers.REG_0x03
+        original = self.protocol.read_register(address, timeout_ms=400)
+        original_since = self._lamp_on_since if original & self.registers.LAMPPWR else None
+
+        def restore() -> None:
+            self._lamp_on_since = None
+            self._write_lamp(original, self.protocol.read_register(address, timeout_ms=400))
+            self._lamp_on_since = original_since
+
+        try:
+            yield
+        except BaseException as exc:
+            try:
+                restore()
+            except Exception as cleanup:  # noqa: BLE001
+                exc.add_note(f"Could not restore OpticFilm 7200 lamp state: {cleanup}")
+            raise
+        else:
+            if on_success:
+                restore()
 
     def update_home_sensor_gpio(self) -> None:
         """The original 7200 reports its home switch directly in status register 0x41."""
@@ -40,8 +105,11 @@ class Gl842(Gl845):
 
         if cold:
             self.soft_reset()
+            self._lamp_on_since = None
 
         regs = self.model.boot_register_map()
+        # Power policy is managed separately, so boot keeps the lamp's actual state.
+        regs[0x03] = self.protocol.read_register(self.registers.REG_0x03, timeout_ms=400)
         pairs = sorted(regs.items())
         self.protocol.write_registers(pairs)
         self._reg_cache = dict(regs)

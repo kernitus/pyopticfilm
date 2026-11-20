@@ -15,7 +15,7 @@ from pyopticfilm.asic.gl842 import Gl842
 from pyopticfilm.asic.registers import Gl845Registers
 from pyopticfilm.device.model_7200 import MODEL_7200
 from pyopticfilm.exceptions import AsicError, CalibrationError, UsbError
-from pyopticfilm.scan import calibrate, probe_gl842
+from pyopticfilm.scan import calibrate, lamp_gl842, probe_gl842
 from pyopticfilm.scan.calib_gl128 import AfeFrontend
 from pyopticfilm.scan.calibrate import CalibEntry
 from pyopticfilm.scan.geometry import ScanGeometry, compute_geometry
@@ -77,6 +77,7 @@ def _virtual_calibration_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep, time=lambda: 1000.0 + elapsed)
     monkeypatch.setattr(probe_gl842, "time", clock)
     monkeypatch.setattr(calibrate, "time", clock)
+    monkeypatch.setattr(lamp_gl842, "time", clock)
 
 
 def _scanner(tmp_path: Path, transport: _OpticFilm7200Transport) -> Scanner:

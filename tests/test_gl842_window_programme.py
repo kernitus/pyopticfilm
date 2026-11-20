@@ -13,7 +13,7 @@ import pytest
 from pyopticfilm.asic.gl842 import Gl842
 from pyopticfilm.device.model_7200 import MODEL_7200
 from pyopticfilm.exceptions import ScanCancelled, ScanError
-from pyopticfilm.scan import session_gl842
+from pyopticfilm.scan import lamp_gl842, session_gl842
 from pyopticfilm.scan.calibrate import Calibrator
 from pyopticfilm.scan.geometry import compute_geometry
 from pyopticfilm.scan.session_gl842 import Gl842ScanSession
@@ -63,6 +63,11 @@ class CaptureTransport(MockScannerTransport):
         return (12000).to_bytes(2, "little") * (size // 2)
 
 
+@pytest.fixture(autouse=True)
+def _skip_real_lamp_wait(monkeypatch):
+    monkeypatch.setattr(lamp_gl842, "wait_for_warmup", lambda _ignited_at, _cancel: None)
+
+
 def test_3600_integrated_window_programmes_feed_and_acceleration():
     transport = CaptureTransport()
     asic = Gl842(GenesysUsbProtocol(transport), MODEL_7200)
@@ -84,7 +89,8 @@ def test_3600_integrated_window_programmes_feed_and_acceleration():
     session._end_scan()
 
 
-def test_7200_scan_reads_gl842_fifo_and_keeps_raw_levels(monkeypatch):
+@pytest.mark.parametrize("enhanced", [False, True])
+def test_7200_scan_reads_gl842_fifo_and_keeps_raw_levels(monkeypatch, enhanced):
     transport = CaptureTransport()
     positions = []
     monkeypatch.setattr(session_gl842, "prepare_image_origin", lambda _asic, **_: positions.append("origin"))
@@ -93,15 +99,56 @@ def test_7200_scan_reads_gl842_fifo_and_keeps_raw_levels(monkeypatch):
     area = (0.111, 0.17, 0.18, 0.23)
     geometry = compute_geometry(3600, model=MODEL_7200, area=area, preview_resolution=900)
     with Scanner.open_fake(MODEL_7200, transport) as scanner:
+        scanner._handle.info = replace(scanner._handle.info, bcd_device=0x0306)
         scanner.asic._initialized = True
-        image = scanner.scan(resolution=3600, area=area, preview_resolution=900, apply_calib=False)
+        image = scanner.scan(
+            resolution=3600, area=area, preview_resolution=900, apply_calib=False,
+            negative_colour_enhancement=enhanced,
+        )
 
+    registers = transport.scans[-1]
+    period = registers[0x38] << 8 | registers[0x39]
+    words = [registers[addr] << 8 | registers[addr + 1] for addr in (0x10, 0x12, 0x14)]
+    exposure = [(period - word) << (registers[0x1C] & 7) for word in words]
+    assert exposure == ([14850, 29700, 59400] if enhanced else [15950] * 3)
     assert image.rgb.shape == (geometry.lines, geometry.pixels, 3)
     np.testing.assert_array_equal(image.rgb, np.uint16(12000))
     assert positions == ["origin", "home"]
     assert len(transport.image_blocks) > 1
     assert sum(transport.image_blocks) == geometry.total_bytes
     assert transport.pending == 0
+
+
+@pytest.mark.parametrize(
+    ("dpi", "calib", "reason"),
+    [(1800, False, "3600 dpi"), (3600, True, "shading"), (3600, False, "USB revision")],
+)
+def test_7200_enhancement_rejects_unsupported_jobs_before_capture(dpi, calib, reason):
+    transport = CaptureTransport()
+    with Scanner.open_fake(MODEL_7200, transport) as scanner:
+        with pytest.raises(ValueError, match=reason):
+            scanner.scan(resolution=dpi, negative_colour_enhancement=True, apply_calib=calib)
+        assert not scanner.asic._initialized
+    assert not transport.scans
+
+
+def test_7200_returns_to_standard_exposure_after_an_enhanced_scan(monkeypatch):
+    transport = CaptureTransport()
+    monkeypatch.setattr(session_gl842, "prepare_image_origin", lambda _asic, **_: None)
+    monkeypatch.setattr(session_gl842, "return_home", lambda _asic, **_: None)
+    area = (0.1, 0.1, 0.2, 0.2)
+    with Scanner.open_fake(MODEL_7200, transport) as scanner:
+        scanner._handle.info = replace(scanner._handle.info, bcd_device=0x0306)
+        scanner.asic._initialized = True
+        scanner.scan(resolution=3600, area=area, apply_calib=False, negative_colour_enhancement=True)
+        scanner.scan(resolution=3600, area=area, apply_calib=False)
+
+    enhanced, standard = transport.scans
+    assert enhanced[0x1C] & 7 == 1
+    assert standard[0x1C] & 7 == 0
+    assert standard[0x38] << 8 | standard[0x39] == 26958
+    for address in (0x10, 0x12, 0x14):
+        assert standard[address] << 8 | standard[address + 1] == 11008
 
 
 @pytest.mark.parametrize("bad_field", ["line_bytes", "starty", "pixel_endx", "optical_line_count"])

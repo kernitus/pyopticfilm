@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, Self
 
 from pyopticfilm.advanced import AdvancedRegisters
+from pyopticfilm.asic.gl842 import Gl842
 from pyopticfilm.asic.gl843_v1 import Gl843V1
 from pyopticfilm.asic.status import ScannerStatus
 from pyopticfilm.device.gl128_common import GL128_FIRMWARE_CURRENT, gl128_firmware_variant
+from pyopticfilm.device.model_7200 import Model7200
 from pyopticfilm.device.model_7600i_v1 import Model7600iV1
 from pyopticfilm.device.protocol import ScanMethod
 from pyopticfilm.device.select import (
@@ -25,7 +28,10 @@ from pyopticfilm.image import ScanImage
 from pyopticfilm.logging import get_logger
 from pyopticfilm.scan.calib_gl128 import AfeFrontend
 from pyopticfilm.scan.calibrate import CalibEntry, Calibrator, default_cache_path
+from pyopticfilm.scan.exposure_gl842 import A11_ENHANCED_DEVICE_REVISION, A11_ENHANCED_DPI, A11_ENHANCED_LPERIOD
 from pyopticfilm.scan.exposure_override import validate_manual_exposure, validate_n_passes
+from pyopticfilm.scan.geometry import ScanGeometry, compute_geometry
+from pyopticfilm.scan.lamp_gl842 import A11_LAMP_ON_AT_EXIT
 from pyopticfilm.scan.me_exposure import validate_me_long_mode
 from pyopticfilm.usb.device import UsbDeviceHandle
 from pyopticfilm.usb.fake import FakeDeviceHandle, MockFilmLoaderTransport, MockScannerTransport
@@ -138,10 +144,19 @@ class Scanner:
         )
         return scanner
 
-    def close(self) -> None:
+    def close(self, *, keep_lamp: bool | None = None) -> None:
+        """Release the handle. On the original 7200, keep the lamp on by default."""
         if not self._closed:
             try:
-                if self._asic._initialized:
+                if isinstance(self._asic, Gl842):
+                    retain = A11_LAMP_ON_AT_EXIT if keep_lamp is None else keep_lamp
+                    try:
+                        if self._asic._initialized:
+                            self._asic.stop_motor()
+                    finally:
+                        if not retain:
+                            self._asic.lamp_off()
+                elif self._asic._initialized:
                     self._asic.lamp_off()
                     self._asic.stop_motor()
             except Exception as exc:  # noqa: BLE001
@@ -153,7 +168,15 @@ class Scanner:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.close()
+        if (
+            exc
+            and exc[0] is not None
+            and isinstance(self._asic, Gl842)
+            and self._asic.lamp_warmup_started
+        ):
+            self.close(keep_lamp=False)
+        else:
+            self.close()
 
     @property
     def device_id(self) -> str:
@@ -192,15 +215,27 @@ class Scanner:
         return self._asic.button_state(timeout_ms=timeout_ms)
 
     def warmup(self, *, home: bool = True, lamp: bool = True) -> None:
-        """ASIC boot, frontend init, optional home + lamp on."""
-        self._ensure_scan_ready()
+        """Initialise the ASIC and optionally home and turn on the lamp.
+
+        On the original 7200, ``home=False`` warms the lamp without motion or
+        boot changes, and returns after the remaining A11 warm-up interval.
+        """
+        gl842 = isinstance(self._asic, Gl842)
+        if not gl842 or home:
+            self._ensure_scan_ready()
         self._ensure_open()
-        self._asic.init()
-        if home and not self._film_loader():
-            self._asic.home()
+        if not gl842 or home:
+            self._asic.init()
+            if home and not self._film_loader():
+                self._asic.home()
         if lamp:
             self._asic.set_scan_method("transparency")
-            self._asic.lamp_on()
+            if gl842:
+                with self._asic.preserve_lamp(on_success=False):
+                    self._asic.lamp_on()
+                    self._asic.wait_for_lamp()
+            else:
+                self._asic.lamp_on()
 
     def lamp_on(self, method: ScanMethod = "transparency") -> None:
         """Turn the lamp on. Allowed on probe-only models that implement lamp."""
@@ -309,6 +344,7 @@ class Scanner:
         cancel: threading.Event | None = None,
         on_status: Callable[[ScanStatus], None] | None = None,
         apply_calib: bool = True,
+        negative_colour_enhancement: bool = False,
         multi_exposure: bool = False,
         infrared: bool = False,
         align_passes: bool = True,
@@ -327,18 +363,39 @@ class Scanner:
         with ``area`` normalised over the strip. Other models accept only
         ``frame=0``. For a crop selected on an original 7200 full-frame
         preview, supply its DPI as ``preview_resolution``.
+
+        ``negative_colour_enhancement`` selects Plustek's 3600 dpi negative
+        exposure on the original 7200. Use ``apply_calib=False`` for this raw
+        capture. Plustek programs separate image gains after measuring white.
         """
         loader = bool(getattr(self._model, "film_loader", False))
         if not loader and frame != 0:
             raise ValueError(f"{self._model.model} has no film loader: frame must be 0")
         if preview_resolution is not None:
-            from pyopticfilm.scan.geometry import compute_geometry
-
             if geometry is not None:
                 raise ValueError("Supply either a preview crop or an explicit geometry")
             geometry = compute_geometry(
                 resolution, model=self._model, area=area, preview_resolution=preview_resolution
             )
+        enhanced_geometry = (
+            isinstance(self._model, Model7200)
+            and isinstance(geometry, ScanGeometry)
+            and geometry.exposure_lperiod == A11_ENHANCED_LPERIOD
+        )
+        if negative_colour_enhancement or enhanced_geometry:
+            if not isinstance(self._model, Model7200) or mode != "color" or infrared:
+                raise ValueError("A11 Colour Enhancement requires an original OpticFilm 7200 RGB negative scan")
+            if self._calibrator.gl842_film != "negative":
+                raise ValueError("A11 Colour Enhancement requires negative film")
+            if apply_calib:
+                raise ValueError("A11 enhanced image shading is unverified. Select apply_calib=False for raw RGB.")
+            if geometry is None:
+                geometry = compute_geometry(resolution, model=self._model, area=area)
+            if not isinstance(geometry, ScanGeometry) or geometry.resolution != A11_ENHANCED_DPI:
+                raise ValueError("A11 Colour Enhancement requires a 3600 dpi scan")
+            if self._handle.info.bcd_device != A11_ENHANCED_DEVICE_REVISION:
+                raise ValueError("A11 Colour Enhancement is verified only for USB revision 0x0306")
+            geometry = replace(geometry, exposure_lperiod=A11_ENHANCED_LPERIOD)
         # Fail fast on bad manual-exposure input before touching the ASIC.
         validate_manual_exposure(single_pass_exposure, label="single_pass_exposure")
         validate_manual_exposure(me_short_exposure, label="me_short_exposure")
