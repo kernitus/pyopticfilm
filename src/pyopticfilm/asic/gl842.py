@@ -30,6 +30,9 @@ class Gl842(Gl845):
         super().__init__(protocol, model)
         protocol.use_legacy_registers()
 
+    def update_home_sensor_gpio(self) -> None:
+        """The original 7200 reports its home switch directly in status register 0x41."""
+
     def asic_boot(self, *, cold: bool | None = None) -> None:
         if cold is None:
             cold = self.is_cold_boot()

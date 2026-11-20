@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass
 from math import lcm
 
+from pyopticfilm.device.model_7200 import Model7200
 from pyopticfilm.device.model_8200i import MODEL_8200I
 from pyopticfilm.device.protocol import FilmModel
 from pyopticfilm.device.sensor_lookup import dummy_pixel_for, exposure_lperiod_for
@@ -70,6 +71,10 @@ class ScanGeometry:
     #: line shift and unstagger: one frame (``full_frame_output_inches``) for a
     #: default full frame, the crop height for a GL128 crop.
     frame_lines: int = 0
+    #: Whole USB columns preceding the requested image on an aligned sensor row.
+    leading_pixels: int = 0
+    #: Sensor rows before the requested top edge when the feed uses whole motor steps.
+    leading_lines: int = 0
 
     @property
     def max_color_shift(self) -> int:
@@ -159,17 +164,41 @@ def compute_geometry(
     *,
     model: FilmModel = MODEL_8200I,
     area: tuple[float, float, float, float] | None = None,
+    preview_resolution: int | None = None,
 ) -> ScanGeometry:
     """Compute session geometry for a color transparency scan.
 
     ``area`` is optional normalized (x1,y1,x2,y2) in 0..1 over the TA window.
+    On the original 7200, pass ``preview_resolution`` when the selection was
+    made on a full-frame preview. The sensor origin changes with binning.
     """
     if resolution not in model.resolutions_dpi:
         raise ValueError(f"Unsupported resolution {resolution}")
 
     x1, y1, x2, y2 = area if area is not None else (0.0, 0.0, 1.0, 1.0)
+    if isinstance(model, Model7200) and not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+        raise ValueError("Scan coordinates must be finite")
     x1, y1 = max(0.0, min(1.0, x1)), max(0.0, min(1.0, y1))
     x2, y2 = max(0.0, min(1.0, x2)), max(0.0, min(1.0, y2))
+    if preview_resolution is not None:
+        if not isinstance(model, Model7200) or area is None:
+            raise ValueError("A preview resolution requires a crop on the original OpticFilm 7200")
+        source = compute_geometry(preview_resolution, model=model)
+        target = compute_geometry(resolution, model=model)
+        source_pitch = model.optical_resolution // preview_resolution
+        target_pitch = model.optical_resolution // resolution
+
+        def map_x(value: float) -> float:
+            pixel = _column_edge(value, source.pixels)
+            clock = source.pixel_startx + pixel * source_pitch
+            return max(0, min(target.pixels, round((clock - target.pixel_startx) / target_pitch))) / target.pixels
+
+        def map_y(value: float) -> float:
+            row = round(value * source.lines)
+            return min(target.lines, round(row * resolution / preview_resolution)) / target.lines
+
+        x1, x2 = map_x(x1), map_x(x2)
+        y1, y2 = map_y(y1), map_y(y2)
     if x2 <= x1 or y2 <= y1:
         raise ValueError("Invalid scan area")
 
@@ -198,6 +227,11 @@ def compute_geometry(
         is_default_full_frame=full_frame,
         area=None if full_frame else (x1, y1, x2, y2),
     )
+
+
+def _column_edge(fraction: float, width: int) -> int:
+    # Keep a pixel selected as x/width on its own side of a floating-point rounding error.
+    return math.floor(math.nextafter(fraction * width, math.inf))
 
 
 def compute_strip_geometry(
@@ -392,6 +426,9 @@ def _geometry_from_mm(
         if starty_override is not None
         else int((tl_y_mm * model.motor_base_ydpi) / MM_PER_INCH)
     )
+    leading_pixels = 0
+    leading_lines = 0
+    wire_pixels = None
 
     try:
         offset = model.output_pixel_offset_by_dpi[resolution]
@@ -402,7 +439,37 @@ def _geometry_from_mm(
     optical_res = model.optical_resolution
     span_align = int(getattr(model, "optical_span_alignment", 0) or 0)
     native_x = bool(getattr(model, "strpixel_native_units", False))
-    if native_x:
+    if isinstance(model, Model7200):
+        # The GL842 rounds the sensor span to two native clocks. Binned
+        # rows can therefore have an odd number of output pixels.
+        factor = optical_res // asic_dpi
+        pixels = int(width_mm * asic_dpi / MM_PER_INCH)
+        if not disable_buffer_full_move:
+            # Normalise both ends against the delivered frame, including its
+            # measured top guard. A preview and its crops share this origin.
+            x1, y1, x2, y2 = area or (0.0, 0.0, 1.0, 1.0)
+            full_width = int(model.x_size_ta_mm * asic_dpi / MM_PER_INCH)
+            first_x = _column_edge(x1, full_width)
+            startx = int(model.x_offset_ta_mm * asic_dpi / MM_PER_INCH) + first_x
+            pixels = _column_edge(x2, full_width) - first_x
+            film_height = model.y_size_ta_mm - model.top_guard_mm
+            full_lines = int(film_height * asic_dpi / MM_PER_INCH) + int(model.top_guard_mm * asic_dpi / MM_PER_INCH)
+            first_y = round(y1 * full_lines)
+            lines = round(y2 * full_lines) - first_y
+            if lines < 1:
+                raise ValueError("Scan height too small")
+            starty = int(model.y_offset_ta_mm * model.motor_base_ydpi / MM_PER_INCH)
+            starty += first_y * model.motor_base_ydpi // asic_dpi
+            leading_lines = first_y % max(1, asic_dpi // model.motor_base_ydpi)
+        first_clock = (startx + offset) * factor
+        pixel_startx = first_clock - first_clock % 2
+        leading_pixels = (first_clock - pixel_startx) // factor
+        optical_pixels = (pixels + leading_pixels) * factor
+        optical_pixels += optical_pixels % 2
+        pixel_endx = pixel_startx + optical_pixels
+        wire_pixels = optical_pixels // factor
+        usb_end_drop = 0
+    elif native_x:
         # Native 7200 clocks: session 03 full-width STR 242 / END 10610, and
         # the same crop keeps STR/END across 1800 vs 3600. Output-space
         # ``int(mm×dpi/25.4)`` then × factor undershoots that origin by 2.
@@ -514,7 +581,7 @@ def _geometry_from_mm(
             total = min(total, max(room, out_lines + extra_lines))
         lines = total - extra_lines
         frame_lines = out_lines
-    register_lincnt = (lines + extra_lines) * lincnt_per_line
+    register_lincnt = (lines + leading_lines + extra_lines) * lincnt_per_line
 
     channels = 3
     if disable_buffer_full_move:
@@ -536,7 +603,7 @@ def _geometry_from_mm(
     ):
         optical_line_count = register_lincnt // 2
 
-    line_bytes = pixels * channels * (depth // 8)
+    line_bytes = (pixels if wire_pixels is None else wire_pixels) * channels * (depth // 8)
 
     # SE shading/AFE always programs DPISET = optical_resolution/6 (1200).
     register_dpiset_out = register_dpiset
@@ -569,7 +636,7 @@ def _geometry_from_mm(
         stagger_y=stagger_y,
         num_staggered_lines=num_staggered,
         stagger_phase=(
-            int(pixel_startx)
+            int(pixel_startx + leading_pixels)
             if stagger_y and getattr(model, "stagger_follows_sensor_column", False)
             else 0
         ),
@@ -587,4 +654,6 @@ def _geometry_from_mm(
         host_downsample=host_downsample,
         usb_end_drop=max(0, min(int(usb_end_drop), max(0, pixels - 16))),
         frame_lines=frame_lines,
+        leading_pixels=leading_pixels,
+        leading_lines=leading_lines,
     )

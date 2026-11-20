@@ -96,6 +96,17 @@ class GenesysUsbProtocol:
             timeout_ms=timeout_ms,
         )
 
+    def _write_legacy_register(self, address: int, value: int, *, timeout_ms: int | None) -> None:
+        self._select_legacy_register(address, timeout_ms=timeout_ms)
+        self._transport.control_msg(
+            REQUEST_TYPE_OUT,
+            REQUEST_REGISTER,
+            VALUE_WRITE_REGISTER,
+            INDEX,
+            bytes((value,)),
+            timeout_ms=timeout_ms,
+        )
+
     @staticmethod
     def check_link_status(status_byte: int) -> None:
         """SANE genesys validates USB link with ``0x55`` on GL845-class reads."""
@@ -150,15 +161,7 @@ class GenesysUsbProtocol:
         value = int(value) & 0xFF
         if self._legacy_registers:
             with self._register_lock:
-                self._select_legacy_register(int(address), timeout_ms=timeout_ms)
-                self._transport.control_msg(
-                    REQUEST_TYPE_OUT,
-                    REQUEST_REGISTER,
-                    VALUE_WRITE_REGISTER,
-                    INDEX,
-                    bytes((value,)),
-                    timeout_ms=timeout_ms,
-                )
+                self._write_legacy_register(int(address), value, timeout_ms=timeout_ms)
             return
 
         address = int(address) & 0xFFFF
@@ -501,3 +504,30 @@ class GenesysUsbProtocol:
 
                 raise UsbError("bulk_write wrote 0 bytes mid-AHB transfer")
             offset += written
+
+    def write_legacy_ram(self, address: int, data: bytes | bytearray, *, timeout_ms: int | None = None) -> None:
+        """Write a GL842 RAM window through registers 0x2a, 0x2b and 0x3c."""
+        if not self._legacy_registers:
+            raise UsbError("Legacy RAM transfer requires legacy register commands")
+        payload = bytes(data)
+        if address < 0 or address % 16 or address + len(payload) > 0x100000:
+            raise UsbError(f"Invalid legacy RAM range at {address:#08x} of length {len(payload)}")
+        if not payload:
+            return
+        with self._register_lock:
+            self._write_legacy_register(0x2B, (address >> 4) & 0xFF, timeout_ms=timeout_ms)
+            self._write_legacy_register(0x2A, address >> 12, timeout_ms=timeout_ms)
+            self._select_legacy_register(0x3C, timeout_ms=timeout_ms)
+            for offset in range(0, len(payload), BULK_MAX_SIZE):
+                chunk = payload[offset : offset + BULK_MAX_SIZE]
+                self._transport.control_msg(
+                    REQUEST_TYPE_OUT,
+                    REQUEST_BUFFER,
+                    VALUE_BUFFER,
+                    INDEX,
+                    self._bulk_preamble(BULK_OUT, len(chunk)),
+                    timeout_ms=timeout_ms,
+                )
+                written = self._transport.bulk_write(chunk, timeout_ms=timeout_ms)
+                if written != len(chunk):
+                    raise UsbError(f"Short legacy RAM write at {address + offset:#08x}: {written} of {len(chunk)} bytes")

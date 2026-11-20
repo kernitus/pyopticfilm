@@ -188,7 +188,7 @@ def test_gl842_configure_maxwd_line_bytes():
         def write_register(self, addr: int, value: int) -> None:
             writes[int(addr)] = int(value) & 0xFF
 
-        def write_ahb(self, *_a, **_k) -> None:
+        def write_legacy_ram(self, *_a, **_k) -> None:
             return None
 
     asic = MagicMock()

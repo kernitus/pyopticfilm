@@ -158,16 +158,17 @@ class ImagePipeline:
         if len(raw) < expected:
             raise ValueError(f"Short scan buffer: got {len(raw)} want {expected}")
         h = geometry.optical_line_count
-        w = geometry.pixels
         c = geometry.channels
+        if geometry.depth not in (8, 16):
+            raise ValueError(f"Unsupported geometry depth {geometry.depth}")
+        w = geometry.line_bytes // (c * (geometry.depth // 8))
+        columns = slice(geometry.leading_pixels, geometry.leading_pixels + geometry.pixels)
         if planar is None:
             planar = bool(getattr(self.model, "usb_planar_rgb", False))
         if geometry.depth == 8:
             flat = np.frombuffer(raw[:expected], dtype=np.uint8)
             arr = flat.reshape(h, c, w).transpose(0, 2, 1) if planar else flat.reshape(h, w, c)
-            return (arr.astype(np.uint16) * np.uint16(257)).copy()
-        if geometry.depth != 16:
-            raise ValueError(f"Unsupported geometry depth {geometry.depth}")
+            return (arr[geometry.leading_lines :, columns, :].astype(np.uint16) * np.uint16(257)).copy()
         words = np.frombuffer(raw[:expected], dtype="<u2").copy()
         if bool(getattr(self.model, "swap_16bit_data", False)):
             # SANE genesys sensor flag: byteswap each 16-bit sample (GL843 7200i).
@@ -177,7 +178,7 @@ class ImagePipeline:
             if planar
             else words.reshape(h, w, c)
         )
-        return np.array(arr, dtype=np.uint16, copy=True)
+        return np.array(arr[geometry.leading_lines :, columns, :], dtype=np.uint16, copy=True)
 
     def decode_rgb16(
         self,
@@ -199,7 +200,9 @@ class ImagePipeline:
         stretched 2x vertically. Shading passes average ``y_oversample`` rows
         because their ``LINCNT`` is in native units.
         """
-        if geometry.lines <= 0:
+        # The GL842 reads one row per line plus CCD alignment rows, even
+        # when the requested crop is shorter than the RGB line separation.
+        if self.model.asic == "GL842" or geometry.lines <= 0:
             return rgb
         n = geometry.optical_line_count // geometry.lines
         if n <= 1:

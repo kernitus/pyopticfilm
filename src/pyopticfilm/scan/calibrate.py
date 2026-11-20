@@ -52,6 +52,11 @@ AFE_WHITE_GAIN_ROUNDS = 4
 AFE_WHITE_SATURATED = 64000
 #: Stop the PGA search when every channel's white p99 is within this of target.
 AFE_WHITE_TOLERANCE = 0.03
+# The 3600 dpi dark and white captures start at native sensor clock 20.
+_GL842_STRIP_START = 20
+_GL842_STRIP_PIXELS = 5201
+_GL842_STRIP_ROWS = 307
+_GL842_REFERENCE_ROWS = 283
 
 
 def _pga_gain(code: int) -> float:
@@ -102,6 +107,14 @@ def calib_fingerprint(model: object, *, film: Literal["negative", "positive"] = 
     if isinstance(model, Model7200):
         # Fixed-gain reference strips from earlier versions use a different transfer function.
         parts["a11_analogue_calibration"] = film
+        # The original crop-specific tables did not share a physical reference window.
+        parts["gl842_reference"] = [
+            "full-width",
+            model.optical_resolution,
+            sorted(model.lperiod_by_dpi.items()),
+            sorted(model.register_dpiset_by_dpi.items()),
+            sorted(model.output_pixel_offset_by_dpi.items()),
+        ]
     digest = hashlib.sha1(json.dumps(parts, sort_keys=True).encode("utf-8"), usedforsecurity=False)
     return digest.hexdigest()[:16]
 
@@ -129,6 +142,28 @@ def call_search_afe(
     if "resolution" in params:
         kwargs["resolution"] = resolution
     return search(**kwargs)
+
+
+def _gl842_column_slice(scan: ScanGeometry, reference: ScanGeometry, *, clocks_per_pixel: int) -> slice:
+    """Locate a 7200 scan on the reference sensor's native clock grid."""
+    scan_start = scan.pixel_startx + scan.leading_pixels * clocks_per_pixel
+    reference_start = reference.pixel_startx + reference.leading_pixels * clocks_per_pixel
+    first, phase = divmod(scan_start - reference_start, clocks_per_pixel)
+    stop = first + scan.pixels
+    if (
+        scan.resolution != reference.resolution
+        or scan.register_dpiset != reference.register_dpiset
+        or scan.exposure_lperiod != reference.exposure_lperiod
+        or scan.leading_pixels < 0
+        or scan.pixels < 1
+        or phase
+        or first < 0
+        or stop > reference.pixels
+        or scan_start + scan.pixels * clocks_per_pixel > scan.pixel_endx
+        or scan_start + scan.pixels * clocks_per_pixel > reference.pixel_endx
+    ):
+        raise CalibrationError("OpticFilm 7200 scan must fit the matching shading reference window")
+    return slice(first, stop)
 
 
 @dataclass
@@ -397,11 +432,20 @@ class Calibrator:
         return self._active
 
     def _cached_entry(self, method: str, geometry: ScanGeometry) -> CalibEntry | None:
+        reference = geometry
+        columns = slice(None)
+        if isinstance(self.model, Model7200):
+            if method != "transparency":
+                return None
+            reference = compute_geometry(geometry.resolution, model=self.model)
+            columns = _gl842_column_slice(
+                geometry, reference, clocks_per_pixel=self.model.optical_resolution // geometry.resolution
+            )
         entry = self.cache.find(
             method=method,
-            resolution=geometry.resolution,
-            startx=geometry.startx,
-            pixels=geometry.pixels,
+            resolution=reference.resolution,
+            startx=reference.startx,
+            pixels=reference.pixels,
         )
         if entry is not None and isinstance(self.model, Model7200):
             gains, offsets = entry.afe_gains, entry.afe_offsets
@@ -413,6 +457,14 @@ class Calibrator:
                 return None
             if self._gl842_afe is not None and AfeFrontend(offsets, gains) != self._gl842_afe:
                 return None
+            if (
+                entry.dark.shape != (reference.pixels, 3)
+                or entry.white.shape != entry.dark.shape
+                or np.any(entry.white <= entry.dark)
+                or np.any(entry.white == 65535)
+            ):
+                return None
+            return self._gl842_crop_shading(entry, geometry, columns)
         # Dummy v1 ASIC markers (no blob) are not usable — treat as miss.
         if entry is not None and entry.asic_shading and not entry.has_asic_blob:
             logger.info(
@@ -421,6 +473,18 @@ class Calibrator:
             )
             entry = None
         return entry
+
+    @staticmethod
+    def _gl842_crop_shading(entry: CalibEntry, geometry: ScanGeometry, columns: slice) -> CalibEntry:
+        if geometry.startx == entry.startx and geometry.pixels == entry.pixels:
+            return entry
+        return replace(
+            entry,
+            startx=geometry.startx,
+            pixels=geometry.pixels,
+            dark=entry.dark[columns].copy(),
+            white=entry.white[columns].copy(),
+        )
 
     @contextmanager
     def _stationary_motor(self) -> Iterator[None]:
@@ -880,7 +944,8 @@ class Calibrator:
             raise ValueError(f"Unsupported mode {mode!r}")
 
         method = "infrared" if mode == "infrared" else "transparency"
-        if isinstance(self.model, Model7200) and method == "infrared":
+        gl842 = self.model if isinstance(self.model, Model7200) else None
+        if gl842 is not None and method == "infrared":
             raise CalibrationError("The original OpticFilm 7200 supports visible-light calibration only")
         # Match scan geometry keys so apply is 1:1 for full-TA (or given area).
         scan_geo = geometry if geometry is not None else compute_geometry(resolution, model=self.model, area=area)
@@ -897,7 +962,7 @@ class Calibrator:
                 resolution,
                 scan_geo.pixels,
             )
-            if isinstance(self.model, Model7200):
+            if gl842 is not None:
                 self._apply_host_afe(existing)
             self._active = existing
             if (
@@ -908,13 +973,26 @@ class Calibrator:
                 self.apply_colour_asic_shading(existing)
             return existing
 
+        reference_geo = scan_geo
+        clocks_per_pixel = 1
+        crop_columns = slice(None)
+        if gl842 is not None:
+            reference_geo = compute_geometry(resolution, model=gl842)
+            clocks_per_pixel = gl842.optical_resolution // resolution
+            crop_columns = _gl842_column_slice(scan_geo, reference_geo, clocks_per_pixel=clocks_per_pixel)
+        calib_geo = self._calib_geometry_for(reference_geo, method=method)
+        reference_columns = (
+            _gl842_column_slice(reference_geo, calib_geo, clocks_per_pixel=clocks_per_pixel)
+            if gl842 is not None
+            else slice(None)
+        )
+
         if not self.asic._initialized:
             self.asic.init()
 
         from pyopticfilm.scan.session import create_session
 
         session = create_session(self.asic, self.model)
-        calib_geo = self._calib_geometry_for(scan_geo, method=method)
 
         self.asic.set_scan_method(method)
 
@@ -930,7 +1008,7 @@ class Calibrator:
         # OpticFilm ADI FESET uses table defaults (SANE skip). When dichotomy
         # applies, measure strip means via a stationary capture.
         search = getattr(self.asic, "search_afe", None)
-        if isinstance(self.model, Model7200):
+        if gl842 is not None:
             if force or self._gl842_afe is None:
                 self.calibrate_analogue(film=self._gl842_film)
             else:
@@ -964,6 +1042,9 @@ class Calibrator:
 
         def _safe_home() -> None:
             """GL845 repark; SE has no reverse-home — noop only when already home."""
+            if gl842 is not None:
+                # The GL842 session parks from the measured capture position.
+                return
             if is_gl128:
                 try:
                     if self.asic.is_at_home():
@@ -991,13 +1072,13 @@ class Calibrator:
         else:
             dark = self._capture_average(
                 session,
-                self._dark_geometry_for(scan_geo, calib_geo, method=method),
+                self._dark_geometry_for(reference_geo, calib_geo, method=method),
                 method=method,
                 lamp_on=False,
                 start_motor=False,
                 settle_s=DARK_SETTLE_S,
                 label="dark",
-                reduce="mean",
+                reduce="median" if gl842 is not None and resolution == 3600 else "mean",
             )
             _safe_home()
 
@@ -1013,9 +1094,11 @@ class Calibrator:
         )
         _safe_home()
 
-        if isinstance(self.model, Model7200):
-            if dark.shape != (scan_geo.pixels, 3) or white.shape != dark.shape:
+        if gl842 is not None:
+            if dark.shape != (calib_geo.pixels, 3) or white.shape != dark.shape:
                 raise CalibrationError("OpticFilm 7200 shading references must cover every delivered RGB column")
+            dark = dark[reference_columns].copy()
+            white = white[reference_columns].copy()
             if np.any(white <= dark) or np.any(white == 65535):
                 raise CalibrationError("OpticFilm 7200 shading has a saturated or unresponsive reference column")
 
@@ -1039,8 +1122,8 @@ class Calibrator:
         entry = CalibEntry(
             method=method,
             resolution=resolution,
-            startx=scan_geo.startx,
-            pixels=scan_geo.pixels,
+            startx=reference_geo.startx,
+            pixels=reference_geo.pixels,
             dark=dark,
             white=white,
             calibrated_at=time.time(),
@@ -1050,6 +1133,8 @@ class Calibrator:
         )
         self.cache.upsert(entry)
         self.cache.save()
+        if gl842 is not None:
+            entry = self._gl842_crop_shading(entry, scan_geo, crop_columns)
         self._active = entry
         self.prefer_asic_shading = False
         logger.info(
@@ -1084,11 +1169,35 @@ class Calibrator:
     def _calib_geometry_for(
         self, scan_geo: ScanGeometry, *, method: str, height_mm: float | None = None
     ) -> ScanGeometry:
-        """Calibration strip geometry whose columns match ``scan_geo`` 1:1."""
+        """Choose the strip window and timing for the requested reference columns."""
         from pyopticfilm.device.sensor_lookup import dummy_pixel_for, exposure_lperiod_for
 
         resolution = scan_geo.resolution
         calib_geo = compute_calib_geometry(resolution, model=self.model, height_mm=height_mm)
+        gl842 = isinstance(self.model, Model7200)
+        if gl842:
+            calib_geo = replace(
+                calib_geo,
+                starty=0,
+                leading_pixels=scan_geo.leading_pixels,
+                stagger_phase=scan_geo.stagger_phase,
+            )
+            if resolution == 3600:
+                # Both captures use a 5201-column sensor strip including the
+                # dark margin. The first 283 of the 307 rows feed the median.
+                return replace(
+                    calib_geo,
+                    pixels=_GL842_STRIP_PIXELS,
+                    startx=0,
+                    pixel_startx=_GL842_STRIP_START,
+                    pixel_endx=_GL842_STRIP_START + 2 * _GL842_STRIP_PIXELS,
+                    optical_pixels=2 * _GL842_STRIP_PIXELS,
+                    line_bytes=6 * _GL842_STRIP_PIXELS,
+                    leading_pixels=0,
+                    lines=_GL842_REFERENCE_ROWS,
+                    optical_line_count=_GL842_STRIP_ROWS,
+                    register_lincnt=_GL842_STRIP_ROWS,
+                )
         # Force the calib strip to match scan startx/pixels so shading applies
         # 1:1. Everything else — line count, stagger, oversampling — stays as
         # the calibration geometry computed it. USB calib depth stays 16-bit
@@ -1103,7 +1212,7 @@ class Calibrator:
             optical_pixels=scan_geo.optical_pixels,
             output_pixel_offset=scan_geo.output_pixel_offset,
             depth=calib_depth,
-            line_bytes=scan_geo.pixels * calib_geo.channels * (calib_depth // 8),
+            line_bytes=scan_geo.line_bytes if gl842 else scan_geo.pixels * calib_geo.channels * (calib_depth // 8),
             disable_buffer_full_move=True,
             exposure_lperiod=exposure_lperiod_for(self.model, resolution, method=method),
             dummy_pixel=dummy_pixel_for(self.model, resolution),
@@ -1215,7 +1324,11 @@ class Calibrator:
             start_motor=start_motor,
         )
         # Raw linear columns: the film-base stretch would lift dark to white's peak.
-        rgb = self.pipeline.assemble(raw, geometry, expose_base=False)
+        if isinstance(self.model, Model7200) and geometry.resolution == 3600:
+            # Reduce raw sensor rows with no image alignment for shading.
+            rgb = self.pipeline.decode_rgb(raw, geometry=geometry)[: geometry.lines]
+        else:
+            rgb = self.pipeline.assemble(raw, geometry, expose_base=False)
         # Median rejects dust on light strips; mean is the efficient estimator
         # for a dark frame (pure noise, ~1.25x lower than the median).
         avg = (np.mean if reduce == "mean" else np.median)(rgb.astype(np.float32), axis=0)

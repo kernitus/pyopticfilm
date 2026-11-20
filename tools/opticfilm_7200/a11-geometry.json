@@ -1,0 +1,306 @@
+{
+  "source": "ScndrvU.drv A11 x86, synthetic scanner job",
+  "warning": "These intermediate values do not establish the delivered frame or physical travel.",
+  "settings": {
+    "positive": {
+      "hw_dpi": 7200,
+      "origin": [
+        128,
+        70
+      ],
+      "page": [
+        50,
+        8150,
+        10200,
+        10530,
+        1
+      ],
+      "shading": [
+        0,
+        0,
+        10200,
+        384,
+        1
+      ],
+      "page_size": [
+        10260,
+        7010,
+        10260,
+        7010,
+        10460,
+        7260
+      ]
+    },
+    "negative": {
+      "hw_dpi": 7200,
+      "origin": [
+        128,
+        70
+      ],
+      "page": [
+        0,
+        8000,
+        10200,
+        14040,
+        1
+      ],
+      "shading": [
+        0,
+        0,
+        7480,
+        384,
+        1
+      ],
+      "page_size": [
+        10260,
+        7010,
+        10260,
+        7010,
+        10460,
+        7260
+      ]
+    }
+  },
+  "mirrored_rectangles": [
+    {
+      "medium": "positive",
+      "dpi": 900,
+      "input_start": 0,
+      "input_width": 1000,
+      "page_width_units": 10260,
+      "mirrored_start": 282
+    },
+    {
+      "medium": "positive",
+      "dpi": 1800,
+      "input_start": 100,
+      "input_width": 800,
+      "page_width_units": 10260,
+      "mirrored_start": 1665
+    },
+    {
+      "medium": "positive",
+      "dpi": 3600,
+      "input_start": 0,
+      "input_width": 5102,
+      "page_width_units": 10260,
+      "mirrored_start": 28
+    },
+    {
+      "medium": "positive",
+      "dpi": 3600,
+      "input_start": 100,
+      "input_width": 800,
+      "page_width_units": 10260,
+      "mirrored_start": 4230
+    },
+    {
+      "medium": "positive",
+      "dpi": 3600,
+      "input_start": 5000,
+      "input_width": 800,
+      "page_width_units": 10260,
+      "mirrored_start": 0
+    },
+    {
+      "medium": "positive",
+      "dpi": 7200,
+      "input_start": 1000,
+      "input_width": 2000,
+      "page_width_units": 10260,
+      "mirrored_start": 7260
+    },
+    {
+      "medium": "negative",
+      "dpi": 900,
+      "input_start": 0,
+      "input_width": 1000,
+      "page_width_units": 10460,
+      "mirrored_start": 307
+    },
+    {
+      "medium": "negative",
+      "dpi": 1800,
+      "input_start": 100,
+      "input_width": 800,
+      "page_width_units": 10460,
+      "mirrored_start": 1715
+    },
+    {
+      "medium": "negative",
+      "dpi": 3600,
+      "input_start": 0,
+      "input_width": 5102,
+      "page_width_units": 10460,
+      "mirrored_start": 128
+    },
+    {
+      "medium": "negative",
+      "dpi": 3600,
+      "input_start": 100,
+      "input_width": 800,
+      "page_width_units": 10460,
+      "mirrored_start": 4330
+    },
+    {
+      "medium": "negative",
+      "dpi": 3600,
+      "input_start": 5000,
+      "input_width": 800,
+      "page_width_units": 10460,
+      "mirrored_start": 0
+    },
+    {
+      "medium": "negative",
+      "dpi": 7200,
+      "input_start": 1000,
+      "input_width": 2000,
+      "page_width_units": 10460,
+      "mirrored_start": 7460
+    }
+  ],
+  "page_y_intermediates": [
+    {
+      "medium": "positive",
+      "dpi": 900,
+      "requested_y": 0,
+      "intermediate_y_units": 8220
+    },
+    {
+      "medium": "positive",
+      "dpi": 1800,
+      "requested_y": 0,
+      "intermediate_y_units": 8220
+    },
+    {
+      "medium": "positive",
+      "dpi": 3600,
+      "requested_y": 0,
+      "intermediate_y_units": 8220
+    },
+    {
+      "medium": "positive",
+      "dpi": 3600,
+      "requested_y": 180,
+      "intermediate_y_units": 8580
+    },
+    {
+      "medium": "positive",
+      "dpi": 7200,
+      "requested_y": 0,
+      "intermediate_y_units": 8220
+    },
+    {
+      "medium": "negative",
+      "dpi": 900,
+      "requested_y": 0,
+      "intermediate_y_units": 8070
+    },
+    {
+      "medium": "negative",
+      "dpi": 1800,
+      "requested_y": 0,
+      "intermediate_y_units": 8070
+    },
+    {
+      "medium": "negative",
+      "dpi": 3600,
+      "requested_y": 0,
+      "intermediate_y_units": 8070
+    },
+    {
+      "medium": "negative",
+      "dpi": 3600,
+      "requested_y": 180,
+      "intermediate_y_units": 8430
+    },
+    {
+      "medium": "negative",
+      "dpi": 7200,
+      "requested_y": 0,
+      "intermediate_y_units": 8070
+    }
+  ],
+  "buffer_boundaries": [
+    {
+      "medium": "positive",
+      "dpi": 900,
+      "rgb_values": 3891,
+      "boundary": 1297
+    },
+    {
+      "medium": "positive",
+      "dpi": 1800,
+      "rgb_values": 7782,
+      "boundary": 2594
+    },
+    {
+      "medium": "positive",
+      "dpi": 3600,
+      "rgb_values": 15567,
+      "boundary": 5189
+    },
+    {
+      "medium": "positive",
+      "dpi": 7200,
+      "rgb_values": 31134,
+      "boundary": 10378
+    },
+    {
+      "medium": "negative",
+      "dpi": 900,
+      "rgb_values": 3873,
+      "boundary": 1291
+    },
+    {
+      "medium": "negative",
+      "dpi": 1800,
+      "rgb_values": 7746,
+      "boundary": 2582
+    },
+    {
+      "medium": "negative",
+      "dpi": 3600,
+      "rgb_values": 15492,
+      "boundary": 5164
+    },
+    {
+      "medium": "negative",
+      "dpi": 7200,
+      "rgb_values": 30984,
+      "boundary": 10328
+    }
+  ],
+  "shading_moves": [
+    {
+      "medium": "positive",
+      "current_position": 0,
+      "relative_move": 70
+    },
+    {
+      "medium": "positive",
+      "current_position": 70,
+      "relative_move": 0
+    },
+    {
+      "medium": "positive",
+      "current_position": 8070,
+      "relative_move": -8000
+    },
+    {
+      "medium": "negative",
+      "current_position": 0,
+      "relative_move": 70
+    },
+    {
+      "medium": "negative",
+      "current_position": 70,
+      "relative_move": 0
+    },
+    {
+      "medium": "negative",
+      "current_position": 8070,
+      "relative_move": -8000
+    }
+  ]
+}

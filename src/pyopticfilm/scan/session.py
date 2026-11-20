@@ -60,6 +60,7 @@ class ScanSession:
 
     #: When True, divide exposure by ``tgtime`` before writing LPERIOD (GL843/GL842).
     _lperiod_divide_tgtime: bool = False
+    _expose_film_base: bool = True
 
     def __init__(
         self,
@@ -131,9 +132,6 @@ class ScanSession:
         if mode == "infrared" and not self.model.supports_infrared:
             raise ValueError(f"{self.model.model} does not support infrared")
 
-        if not self.asic._initialized:
-            self.asic.init()
-
         method = "infrared" if mode == "infrared" else "transparency"
         if geometry is None:
             geometry = compute_geometry(resolution, model=self.model, area=area)
@@ -143,6 +141,9 @@ class ScanSession:
             )
             if lperiod != geometry.exposure_lperiod:
                 geometry = replace(geometry, exposure_lperiod=lperiod)
+        self._validate_geometry(geometry)
+        if not self.asic._initialized:
+            self.asic.init()
         logger.info(
             "scan %sdpi %s pixels=%d lines=%d starty=%d bytes=%d stagger=%d combined_ir=%s",
             geometry.resolution,
@@ -173,6 +174,7 @@ class ScanSession:
                     apply_calib=apply_calib,
                     progress=progress,
                     cancel=cancel,
+                    expose_base=self._expose_film_base,
                     auto_exposure=auto_exposure,
                 )
             except BaseException:
@@ -203,6 +205,9 @@ class ScanSession:
             me_long_exposure=me_long_exposure,
             auto_exposure=auto_exposure,
         )
+
+    def _validate_geometry(self, geometry: ScanGeometry) -> None:
+        """Let a model tighten its acquisition envelope before calibration."""
 
     def _clamp_manual_exposure(self, exposure: int) -> int:
         """Keep a manual LPERIOD inside the motor envelope validated for this model."""
@@ -668,6 +673,7 @@ class ScanSession:
 
         try:
             self._configure(geometry)
+            self._check_cancel(cancel)
             self._begin_scan(start_motor=start_motor)
             raw = self._acquire(
                 geometry,

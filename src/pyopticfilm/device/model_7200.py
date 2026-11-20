@@ -79,9 +79,12 @@ class Model7200:
     x_size_mm: float = 36.0
     y_size_mm: float = 44.0
     x_offset_ta_mm: float = 0.7
-    y_offset_ta_mm: float = 28.0
+    y_offset_ta_mm: float = 27.0
     x_size_ta_mm: float = 36.0
-    y_size_ta_mm: float = 25.0
+    y_size_ta_mm: float = 26.0
+    # Extend the original 25 mm frame towards home; keep its lower edge.
+    top_guard_mm: float = 1.0
+    stagger_follows_sensor_column: bool = True
     x_size_calib_mm: float = 35.9834
     y_size_calib_ta_mm: float = 2.0
     y_offset_calib_white_ta_mm: float = 0.0

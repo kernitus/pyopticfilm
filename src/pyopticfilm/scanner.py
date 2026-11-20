@@ -303,6 +303,7 @@ class Scanner:
         resolution: int = 1800,
         mode: ScanMode = "color",
         area: tuple[float, float, float, float] | None = None,
+        preview_resolution: int | None = None,
         geometry: object | None = None,
         progress: Callable[[float], None] | None = None,
         cancel: threading.Event | None = None,
@@ -324,11 +325,20 @@ class Scanner:
         film-loader models (OpticFilm 135i); ``area`` is then normalised over
         that frame's slot. ``frame=None`` scans the whole strip (panorama),
         with ``area`` normalised over the strip. Other models accept only
-        ``frame=0``.
+        ``frame=0``. For a crop selected on an original 7200 full-frame
+        preview, supply its DPI as ``preview_resolution``.
         """
         loader = bool(getattr(self._model, "film_loader", False))
         if not loader and frame != 0:
             raise ValueError(f"{self._model.model} has no film loader: frame must be 0")
+        if preview_resolution is not None:
+            from pyopticfilm.scan.geometry import compute_geometry
+
+            if geometry is not None:
+                raise ValueError("Supply either a preview crop or an explicit geometry")
+            geometry = compute_geometry(
+                resolution, model=self._model, area=area, preview_resolution=preview_resolution
+            )
         # Fail fast on bad manual-exposure input before touching the ASIC.
         validate_manual_exposure(single_pass_exposure, label="single_pass_exposure")
         validate_manual_exposure(me_short_exposure, label="me_short_exposure")
@@ -346,7 +356,9 @@ class Scanner:
             )
         self._ensure_scan_ready()
         self._ensure_open()
-        if not self._asic._initialized:
+        # The GL842 session validates the requested travel before initialising
+        # and establishes the origin from a known parked carriage.
+        if not self._asic._initialized and self._model.asic != "GL842":
             self._asic.init()
             if not self._film_loader() and not self._asic.is_at_home():
                 self._asic.home()

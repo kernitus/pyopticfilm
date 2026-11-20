@@ -147,7 +147,11 @@ def test_full_frame_line_width_is_even_at_every_resolution():
                 g = compute_geometry(dpi, model=model)
             except ValueError:
                 continue  # no sensor map (the 7600i v1 replays captures there)
-            assert g.pixels % 2 == 0, f"{model.model} at {dpi} dpi: {g.pixels} px"
+            if model is MODEL_7200:
+                # GL842 aligns the native sensor clocks; a binned USB row can contain 1275 RGB samples.
+                assert (g.pixel_endx - g.pixel_startx) % 2 == 0
+            else:
+                assert g.pixels % 2 == 0, f"{model.model} at {dpi} dpi: {g.pixels} px"
 
 
 def test_infrared_caps():

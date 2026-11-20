@@ -309,6 +309,8 @@ for info in find_devices():
 
 The original 7200's experimental analogue calibration requires an initialised scanner, idle with the carriage at home. After a SANE scan, let the carriage return home, close SANE and leave the scanner powered on before opening it in pyopticfilm. Choose `film="negative"` for negatives or `film="positive"` for slides. The method samples the scanner's internal reference with the motor disabled and returns the three gain codes and three offset codes in RGB order. The 7200's full-frame scan path still requires hardware validation.
 
+The experimental 7200 geometry includes 1 mm of extra coverage towards the home switch. For a rectangle selected on a full-frame preview, pass its DPI with the normalised coordinates, for example `scanner.scan(resolution=3600, area=(0.1, 0.2, 0.8, 0.9), preview_resolution=900)`. The library maps preview pixels to physical sensor columns, clips the selection to the target frame, and uses the matching columns of the full-width shading reference. The selection is relative to the original preview before any rotation or trimming.
+
 `ScanImage` fields: `rgb` (uint16 H×W×3), `dpi`, `device_model`, optional `ir`.
 For ME scans, `rgb` is the SNR/IVW-merged deliverable (with film-base makeup).
 Bracket planes live on `Scanner.last_me_debug`, not on `ScanImage`.
