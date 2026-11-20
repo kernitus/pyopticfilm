@@ -1,0 +1,138 @@
+{
+  "timing": [
+    {
+      "medium": "Positive",
+      "caller_field_0xc0": 0,
+      "preset": {
+        "period": 11000,
+        "rgb_words": [
+          0,
+          0,
+          0
+        ],
+        "shift": 0,
+        "reg17": "0x4b",
+        "effective_rgb": [
+          11000,
+          11000,
+          11000
+        ]
+      },
+      "before_posttg": {
+        "period": 11000,
+        "rgb_words": [
+          0,
+          0,
+          0
+        ],
+        "shift": 0,
+        "reg17": "0x4b",
+        "effective_rgb": [
+          11000,
+          11000,
+          11000
+        ]
+      },
+      "posttg_per_cent": [
+        145,
+        145,
+        145
+      ],
+      "after_setters": {
+        "period": 26958,
+        "rgb_words": [
+          11008,
+          11008,
+          11008
+        ],
+        "shift": 0,
+        "reg17": "0x4b",
+        "effective_rgb": [
+          15950,
+          15950,
+          15950
+        ]
+      }
+    },
+    {
+      "medium": "Negative",
+      "caller_field_0xc0": 1,
+      "preset": {
+        "period": 11000,
+        "rgb_words": [
+          44000,
+          33000,
+          11000
+        ],
+        "shift": 0,
+        "reg17": "0x4b",
+        "effective_rgb": null
+      },
+      "before_posttg": {
+        "period": 55000,
+        "rgb_words": [
+          44000,
+          33000,
+          11000
+        ],
+        "shift": 0,
+        "reg17": "0x4b",
+        "effective_rgb": [
+          11000,
+          22000,
+          44000
+        ]
+      },
+      "posttg_per_cent": [
+        135,
+        135,
+        135
+      ],
+      "after_setters": {
+        "period": 35204,
+        "rgb_words": [
+          27779,
+          20354,
+          5504
+        ],
+        "shift": 1,
+        "reg17": "0x4b",
+        "effective_rgb": [
+          14850,
+          29700,
+          59400
+        ]
+      }
+    }
+  ],
+  "white_statistics": [
+    {
+      "capture": "live-strips",
+      "columns": 5102,
+      "vendor_statistic_rgb": [
+        53186,
+        51212,
+        48918
+      ],
+      "percentile99_rgb": [
+        53077.99,
+        50754.95,
+        48702.81
+      ]
+    },
+    {
+      "capture": "live-fresh",
+      "columns": 5102,
+      "vendor_statistic_rgb": [
+        52873,
+        48196,
+        46052
+      ],
+      "percentile99_rgb": [
+        52765.0,
+        47884.95,
+        45915.98
+      ]
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+[
+  {
+    "input_dpi": 300,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 600,
+    "y_dpi": 600,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 600,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 600,
+    "y_dpi": 600,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 900,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 900,
+    "y_dpi": 900,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 1440,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 1440,
+    "y_dpi": 1440,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 1800,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 1800,
+    "y_dpi": 1800,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 2400,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 2400,
+    "y_dpi": 2400,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 3600,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 3600,
+    "y_dpi": 3600,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 4800,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 7200,
+    "y_dpi": 7200,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 7200,
+    "input_field_0x363": 100,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 7200,
+    "y_dpi": 7200,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 3600,
+    "input_field_0x363": 101,
+    "transmission": true,
+    "command": "0x10",
+    "x_dpi": 7200,
+    "y_dpi": 7200,
+    "pixel_format": 4,
+    "vendor_flags": "0x100",
+    "vendor_medium": 1
+  },
+  {
+    "input_dpi": 3600,
+    "input_field_0x363": 100,
+    "transmission": false,
+    "command": "0x10",
+    "x_dpi": 3600,
+    "y_dpi": 3600,
+    "pixel_format": 4,
+    "vendor_flags": "0x0",
+    "vendor_medium": 0
+  }
+]
