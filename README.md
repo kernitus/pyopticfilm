@@ -356,12 +356,20 @@ The cache key includes resolution, crop geometry, and scan method (transparency 
 
 ## Experimental / protocol-validated models
 
-Code for additional OpticFilm variants is included so enumeration, model selection, SANE-derived geometry tables, and hardwareless USB traces can be exercised without hardware. These paths are **deliberately locked** for motor moves and image acquisition:
+Code for additional OpticFilm variants is included so enumeration, model selection, SANE-derived geometry tables, and hardwareless USB traces can be exercised without hardware. These paths are **locked by default** for motor moves and image acquisition:
 
-- `model.scan_ready` is `True` only for the 8200i SE, 8100 (V2), 8300i SE, 7600i v1, and 7600i v2; all other models stay `False`
+- By default, `model.scan_ready` is `True` only for the 8200i SE, 8100 (V2), 8300i SE, 7600i v1, and 7600i v2
 - `Scanner._ensure_scan_ready()` blocks scan, calibrate, home, and park on non-scan-ready models
 - GL128 motor moves stay disabled unless the model is scan-ready
 - Protocol-validated (currently OpticFilm 8200i setup traces) is not hardware support
+
+### Original OpticFilm 7200 status
+
+Set `PYOPTICFILM_EXPERIMENTAL_7200=1` in the application's environment to try calibrated RGB16 scans on the original OpticFilm 7200 (USB `07b3:0807`, revision `0306`). When the home switch is clear between scans, `home()` checks that the scanner is idle and allows one short reverse movement to find the switch. The scanner must confirm that the head is parked and the motor has stopped before scanning can continue. If the head is farther from home or the switch stays clear, stop retrying and use SANE or Plustek's driver to park the head. This recovery is experimental.
+
+For repeated frames, keep one `pyopticfilm.scan.roll_gl842.Gl842Roll` for the connected scanner. After opening, initialising and parking the scanner, wrap each manual scan in `with roll.frame(scanner, resolution=dpi, cancel=cancel):`. Use a fresh scanner connection and the same cancellation event as the scan for each frame. Pass `same_roll=False` on a new roll or after changing settings to measure fresh calibration while retaining a verified warm lamp. Discard the roll object if opening or closing fails.
+
+The first frame warms the lamp and measures a full calibration. Later frames can reuse it while the same scanner remains warm and two stationary readings agree with each other and the original reference to within 0.5% in each colour channel. If the two new readings agree but differ from the original, the driver recalibrates without restarting the 60-second timer. A missing original brightness measurement also requires fresh calibration. Invalid or unstable new readings trigger a full warm-up. The tolerance is experimental. The roll object holds one reference in memory. The caller closes the USB connection after each frame.
 
 ### OpticFilm 135i status
 
