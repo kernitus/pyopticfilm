@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Literal
+from dataclasses import dataclass
+from threading import Event
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -21,10 +23,15 @@ from pyopticfilm.scan.calib_gl128 import (
 )
 from pyopticfilm.scan.probe_gl842 import parked_reference
 
+if TYPE_CHECKING:
+    from pyopticfilm.asic.gl842 import ParkedWhite
+
 _RGB = tuple[int, int, int]
+_RgbMeans = tuple[float, float, float]
 _FULL_SCALE = 0xFFFF
 _UNITY_GAIN = (0, 0, 0)
 _WHITE_GROUP_SIZE = 4
+_WHITE_REUSE_TOLERANCE = 0.005
 # A11 LineDark and LineGain presets. The positive gain target uses a 17-bit integer.
 A11_TARGETS: dict[str, tuple[_RGB, int]] = {
     "negative": ((608, 320, 256), 63488),
@@ -34,19 +41,24 @@ A11_TARGETS: dict[str, tuple[_RGB, int]] = {
 
 def calibrate_parked(asic: Gl842, *, film: Literal["negative", "positive"]) -> AfeFrontend:
     """Measure the parked A11 reference and apply the resulting frontend settings."""
+    asic.parked_white = None
     if film not in A11_TARGETS:
         raise ValueError(f"Unsupported film medium {film!r}")
     dark, white = A11_TARGETS[film]
     previous = asic.frontend_for_scan(method="transparency", resolution=3600)
     attempted = False
+    reference: ParkedWhite | None = None
     try:
         with parked_reference(asic) as sample:
 
-            def capture(frontend: AfeFrontend, lamp_on: bool) -> np.ndarray:
-                nonlocal attempted
+            def capture(frontend: AfeFrontend, white: bool) -> np.ndarray:
+                nonlocal attempted, reference
                 attempted = True
                 asic.apply_afe_frontend(frontend, method="transparency", resolution=3600)
-                return sample(lamp_on)
+                line = sample(white)
+                if white:
+                    reference = (frontend, _white_channel_means(line))
+                return line
 
             result = calibrate_afe(capture, dark_targets=dark, white_target=white)
             asic.apply_afe_frontend(result, method="transparency", resolution=3600)
@@ -54,7 +66,60 @@ def calibrate_parked(asic: Gl842, *, film: Literal["negative", "positive"]) -> A
         if attempted:
             asic.apply_afe_frontend(previous, method="transparency", resolution=3600)
         raise
+    asic.parked_white = reference
     return result
+
+
+@dataclass(frozen=True)
+class WhiteCheck:
+    """Two white readings and their agreement with each other and the calibration."""
+
+    first: _RgbMeans | None
+    second: _RgbMeans | None
+    stable: bool
+    matches: bool
+
+
+def check_parked_white(asic: Gl842, reference: ParkedWhite, cancel: Event | None = None) -> WhiteCheck:
+    """Check lamp stability and whether the original calibration still matches."""
+    frontend, expected = reference
+    previous = asic.frontend_for_scan(method="transparency", resolution=3600)
+    with parked_reference(asic, cancel=cancel, check_stability=False) as sample:
+        try:
+            asic.apply_afe_frontend(frontend, method="transparency", resolution=3600)
+            first = _white_channel_means(sample(True))
+            second = _white_channel_means(sample(True))
+        except BaseException as exc:
+            try:
+                asic.apply_afe_frontend(previous, method="transparency", resolution=3600)
+            except Exception as restore_error:  # noqa: BLE001
+                exc.add_note(f"Could not restore the OpticFilm 7200 analogue frontend: {restore_error}")
+            raise
+        else:
+            asic.apply_afe_frontend(previous, method="transparency", resolution=3600)
+    if first is None or second is None:
+        return WhiteCheck(first, second, stable=False, matches=False)
+    stable = _white_means_match(first, second)
+    matches = (
+        stable and expected is not None and _white_means_match(first, expected) and _white_means_match(second, expected)
+    )
+    return WhiteCheck(first, second, stable=stable, matches=matches)
+
+
+def _white_means_match(observed: _RgbMeans, baseline: _RgbMeans) -> bool:
+    # An unchanged combined brightness can conceal a change in colour balance.
+    return all(
+        abs(left - right) <= right * _WHITE_REUSE_TOLERANCE for left, right in zip(observed, baseline, strict=True)
+    )
+
+
+def _white_channel_means(line: np.ndarray) -> _RgbMeans | None:
+    if np.any(_reference_line(line) == _FULL_SCALE):
+        return None
+    red, green, blue = line.mean(axis=0)
+    if min(red, green, blue) <= 0:
+        return None
+    return float(red), float(green), float(blue)
 
 
 def calibrate_afe(
@@ -66,8 +131,8 @@ def calibrate_afe(
     """Probe the AD9826 and return its final gain and offset codes.
 
     The capture callback applies the frontend codes and returns one RGB16 line.
-    With the lamp off it returns the optical-black pixels. With the lamp on
-    it returns the illuminated white reference.
+    A True selector returns the white reference and False selects the
+    optical-black pixels. Both readings use the lamp.
 
     A11 measures offsets before and after the unity-gain white reference
     (ScndrvU.drv 0x10025b70 and 0x10026373). It applies the final dark

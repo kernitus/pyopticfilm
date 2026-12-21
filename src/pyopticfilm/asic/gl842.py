@@ -24,6 +24,8 @@ from pyopticfilm.usb.protocol import GenesysUsbProtocol
 
 logger = get_logger(__name__)
 
+ParkedWhite = tuple[AfeFrontend, tuple[float, float, float] | None]
+
 
 class Gl842(Gl845):
     """GL842 ASIC with legacy register commands and an AD9826 frontend."""
@@ -34,6 +36,8 @@ class Gl842(Gl845):
         super().__init__(protocol, model)
         protocol.use_legacy_registers()
         self._lamp_on_since: float | None = None
+        self.booted_cold = True
+        self.parked_white: ParkedWhite | None = None
 
     @property
     def lamp_warmup_started(self) -> bool:
@@ -114,11 +118,13 @@ class Gl842(Gl845):
     def asic_boot(self, *, cold: bool | None = None) -> None:
         if cold is None:
             cold = self.is_cold_boot()
+        self.booted_cold = cold
         logger.info("gl842 asic_boot cold=%s model=%s", cold, self.model.name)
 
         if cold:
             self.soft_reset()
             self._lamp_on_since = None
+            self.parked_white = None
 
         regs = self.model.boot_register_map()
         # Power policy is managed separately, so boot keeps the lamp's actual state.
