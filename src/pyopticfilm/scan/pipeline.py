@@ -118,7 +118,7 @@ def block_average_columns(profile: np.ndarray, factor: int) -> np.ndarray:
 
 
 class ImagePipeline:
-    """Convert raw scanner bytes into HxWx3 uint16 RGB."""
+    """Convert raw scanner bytes into uint16 RGB or greyscale."""
 
     def __init__(self, model: FilmModel = MODEL_8200I) -> None:
         self.model = model
@@ -145,7 +145,7 @@ class ImagePipeline:
         geometry: ScanGeometry,
         planar: bool | None = None,
     ) -> np.ndarray:
-        """Decode USB RGB optical buffer → uint16 HxWx3.
+        """Decode the USB optical buffer to a uint16 array of HxWxC samples.
 
         8-bit USB image streams (GL128 colour/IR) are upsampled to 16-bit
         host samples (``value * 257``). Calib/shading buffers stay native 16-bit.
@@ -441,22 +441,24 @@ class ImagePipeline:
     ) -> np.ndarray:
         """Host-side shading: column flat-field, then optionally expose film base.
 
-        ``dark`` / ``white`` are (pixels, 3) uint16 column averages from the home
-        chrome strip. Mapping that strip to 65535 leaves the film window dark when
-        scan-position light is lower than home — NegPy then meters a thin-looking
-        positive. A percentile makeup brings frame highlights up to ``peak_target``.
+        The ``dark`` and ``white`` arrays are (pixels, channels) uint16 column
+        averages from the home chrome strip. Mapping the strip to 65535 leaves
+        the film window dark when the light is weaker there. A percentile makeup
+        brings frame highlights up to ``peak_target``.
         Border chrome brighter than the film inset is then clamped so auto bounds
         do not latch onto holder margins.
 
-        Pass ``expose_base=False`` for ME bracket planes so short/long stay linear
-        for merge (makeup runs once on the final deliverable).
+        Pass ``expose_base=False`` for native greyscale and for ME bracket planes
+        so they stay linear.
         """
         if dark.shape != white.shape:
             raise ValueError(f"dark/white shape mismatch: {dark.shape} vs {white.shape}")
-        if rgb.ndim != 3 or rgb.shape[2] != 3:
-            raise ValueError(f"rgb must be HxWx3, got {rgb.shape}")
-        if dark.shape[0] < rgb.shape[1] or dark.shape[1] != 3:
-            raise ValueError(f"calib width {dark.shape} incompatible with image width {rgb.shape[1]}")
+        if rgb.ndim != 3 or rgb.shape[2] not in (1, 3):
+            raise ValueError(f"Expected HxWx1 or HxWx3 image data, got {rgb.shape}")
+        if dark.ndim != 2 or dark.shape[0] < rgb.shape[1] or dark.shape[1] != rgb.shape[2]:
+            raise ValueError(f"Calibration shape {dark.shape} is incompatible with image shape {rgb.shape}")
+        if expose_base and rgb.shape[2] != 3:
+            raise ValueError("Film-base exposure requires RGB image data")
 
         dark_f = dark[: rgb.shape[1]].astype(np.float32)
         white_f = white[: rgb.shape[1]].astype(np.float32)
@@ -501,7 +503,7 @@ class ImagePipeline:
         expose_base: bool = True,
         usb_end_drop: int | None = None,
     ) -> np.ndarray:
-        """Decode USB RGB and apply calib / optional film-base makeup.
+        """Decode the USB image and apply shading and optional film-base makeup.
 
         ``expose_base=False`` skips scalar peak stretch and border clamp so ME
         short/long planes stay linear (SilverFast-wire scale) for host merge.
@@ -511,7 +513,13 @@ class ImagePipeline:
         the trim is content-aware; pass an ``int`` to reuse a locked drop from
         an earlier plane (ME short → long/IR) so widths match. Pcap 7200 may
         still drop dummy URB columns via :func:`trim_to_optical_span`.
+
+        For one-channel 7200 acquisitions, use the green reference columns
+        and return an HxW greyscale plane.
         """
+        gray = geometry.channels == 1
+        if gray and expose_base:
+            raise ValueError("Film-base exposure requires RGB image data")
         rgb = self.decode_rgb(raw, geometry=geometry, planar=planar)
         rgb = self.reduce_y_oversample(rgb, geometry)
         rgb = self.apply_line_shifts(rgb, geometry)
@@ -544,6 +552,12 @@ class ImagePipeline:
             dark = np.rint(block_average_columns(dark, factor)).astype(np.uint16)
             white = np.rint(block_average_columns(white, factor)).astype(np.uint16)
         if host_calib:
+            if gray:
+                # The GL842 reads green in greyscale mode at the RGB reference timing.
+                if dark.ndim != 2 or white.ndim != 2 or dark.shape[1] != 3 or white.shape[1] != 3:
+                    raise ValueError("Native greyscale requires RGB calibration reference columns")
+                dark = dark[:, 1:2]
+                white = white[:, 1:2]
             rgb = self.apply_host_calib(
                 rgb, dark=dark, white=white, expose_base=expose_base
             )
@@ -572,4 +586,4 @@ class ImagePipeline:
             _fmt_means(pre_tail),
             _fmt_means(post_head),
         )
-        return rgb
+        return rgb[:, :, 0] if gray else rgb

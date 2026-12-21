@@ -287,7 +287,12 @@ class Scanner:
 
         Film-loader models (OpticFilm 135i) calibrate visible and IR together,
         so ``mode="infrared"`` runs the same calibration as ``"color"``.
+        An eligible ``mode="gray"`` scan on the original 7200 uses the
+        green channel of the standard RGB calibration.
         """
+        if mode == "gray":
+            self._check_native_gray(resolution, geometry)
+            mode = "color"
         self._ensure_scan_ready()
         self._ensure_open()
         if isinstance(self._model, Model7600iV1):
@@ -332,6 +337,25 @@ class Scanner:
         """IR→colour-short alignment shift from the last multi-pass scan, or ``None``."""
         return self._last_align_shift_ir
 
+    def supports_native_gray(self, resolution: int) -> bool:
+        """Return whether this device can capture one 16-bit channel at the given DPI."""
+        return (
+            isinstance(self._model, Model7200)
+            and self._handle.info.bcd_device == 0x0306
+            and resolution == 3600
+            and (model_is_scan_ready(self._model) or self._allow_unvalidated_scan)
+        )
+
+    def _check_native_gray(self, resolution: int, geometry: object | None) -> None:
+        if geometry is not None and not isinstance(geometry, ScanGeometry):
+            raise ValueError("Native greyscale requires an OpticFilm 7200 scan window")
+        capture_resolution = geometry.resolution if geometry is not None else resolution
+        if not self.supports_native_gray(capture_resolution):
+            raise ValueError(
+                "Native greyscale requires an OpticFilm 7200 (USB revision 0x0306) "
+                "at 3600 dpi with experimental scanning enabled"
+            )
+
     def scan(
         self,
         *,
@@ -364,6 +388,9 @@ class Scanner:
         ``frame=0``. For a crop selected on an original 7200 full-frame
         preview, supply its DPI as ``preview_resolution``.
 
+        ``mode="gray"`` captures a single green CCD plane on the original
+        7200 at 3600 dpi. Check ``supports_native_gray()`` first.
+
         ``negative_colour_enhancement`` selects Plustek's 3600 dpi negative
         exposure on the original 7200. Use ``apply_calib=False`` for this raw
         capture. Plustek programs separate image gains after measuring white.
@@ -377,6 +404,8 @@ class Scanner:
             geometry = compute_geometry(
                 resolution, model=self._model, area=area, preview_resolution=preview_resolution
             )
+        if mode == "gray":
+            self._check_native_gray(resolution, geometry)
         enhanced_geometry = (
             isinstance(self._model, Model7200)
             and isinstance(geometry, ScanGeometry)

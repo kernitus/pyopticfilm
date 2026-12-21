@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from math import ceil
 from threading import Event
 
@@ -48,7 +49,7 @@ _REFERENCE_MOVES_MAX_HALF_STEPS = 464
 
 
 class Gl842ScanSession(ScanSession):
-    """Configure an RGB16 image or reference strip and read its GL842 FIFO."""
+    """Configure 16-bit images and RGB references and read the GL842 FIFO."""
 
     _expose_film_base = False
 
@@ -74,7 +75,7 @@ class Gl842ScanSession(ScanSession):
         if not isinstance(self.asic, Gl842):
             raise ScanError("OpticFilm 7200 capture requires a GL842")
         self._check_cancel(cancel)
-        self._validate_geometry(geometry)
+        self._validate_geometry(geometry, allow_gray=lamp_on and start_motor)
 
         with self.asic.preserve_lamp(on_success=not lamp_on):
             self.asic.set_scan_method(method)
@@ -129,7 +130,37 @@ class Gl842ScanSession(ScanSession):
             finish_positioning()
             return raw
 
-    def _validate_geometry(self, geometry: ScanGeometry) -> None:
+    def _gray_geometry(self, geometry: ScanGeometry) -> ScanGeometry:
+        if (
+            geometry.resolution != 3600
+            or geometry.disable_buffer_full_move
+            or geometry.exposure_lperiod != self.model.exposure_lperiod
+            or geometry.host_downsample != 1
+            or geometry.y_oversample != 1
+            or geometry.lincnt_per_line != 1
+            or geometry.num_staggered_lines
+            or geometry.shift_g != self.model.ld_shift_g
+        ):
+            raise ValueError("Native greyscale requires a standard 3600 dpi OpticFilm 7200 image window")
+        # Match the green plane of an RGB scan by discarding its alignment
+        # rows, but omit the trailing rows that only the blue plane needs.
+        leading_lines = geometry.leading_lines + geometry.shift_g
+        rows = leading_lines + geometry.lines
+        gray = replace(
+            geometry,
+            channels=1,
+            line_bytes=geometry.line_bytes // 3,
+            leading_lines=leading_lines,
+            shift_r=0,
+            shift_g=0,
+            shift_b=0,
+            optical_line_count=rows,
+            register_lincnt=rows,
+        )
+        self._validate_geometry(gray, allow_gray=True)
+        return gray
+
+    def _validate_geometry(self, geometry: ScanGeometry, *, allow_gray: bool = False) -> None:
         if geometry.resolution not in self.model.resolutions_dpi:
             raise ScanError(f"Unsupported OpticFilm 7200 acquisition resolution {geometry.resolution}")
         clocks_per_pixel = self.model.optical_resolution // geometry.resolution
@@ -161,15 +192,25 @@ class Gl842ScanSession(ScanSession):
             if geometry.starty < full.starty or far_half_steps > full_half_steps:
                 raise ScanError("OpticFilm 7200 scan window exceeds the supported frame height")
 
+        valid_channels = geometry.channels == 3 or (
+            allow_gray
+            and geometry.channels == 1
+            and geometry.resolution == 3600
+            and not geometry.disable_buffer_full_move
+            and not enhanced
+            and not geometry.max_color_shift
+            and not geometry.num_staggered_lines
+            and geometry.optical_line_count == required_rows
+        )
         if (
-            geometry.channels != 3
+            not valid_channels
             or geometry.depth != 16
             or not min_sensor_x <= geometry.pixel_startx < geometry.pixel_endx <= full.pixel_endx
             or geometry.pixel_startx % 2
             or geometry.pixel_endx % 2
             or width % clocks_per_pixel
             or geometry.optical_pixels != width
-            or geometry.line_bytes != wire_pixels * 6
+            or geometry.line_bytes != wire_pixels * geometry.channels * 2
             or not 0 <= geometry.leading_pixels < wire_pixels
             or not 16 <= geometry.pixels <= wire_pixels - geometry.leading_pixels
             or geometry.leading_lines < 0
@@ -179,7 +220,7 @@ class Gl842ScanSession(ScanSession):
             or geometry.register_dpiset != full.register_dpiset
             or (not enhanced and geometry.exposure_lperiod != full.exposure_lperiod)
         ):
-            raise ScanError("Invalid OpticFilm 7200 RGB16 scan window")
+            raise ScanError("Invalid OpticFilm 7200 scan window")
         if far_half_steps + _RETURN_RESERVE_HALF_STEPS > MAX_HOME_HALF_STEPS:
             raise ScanError("OpticFilm 7200 capture exceeds the carriage travel bound")
 
@@ -201,7 +242,8 @@ class Gl842ScanSession(ScanSession):
         cache[0x03] = disable_lamp_timer((cache[0x03] | regs.XPASEL) & ~(0x40 | regs.LAMPPWR))
         if self._lamp_requested:
             cache[0x03] |= regs.LAMPPWR
-        cache[0x04] = 0x62  # RGB16 from the AD9826
+        # SANE GL842 selects the AD9826 green input for single-channel scans.
+        cache[0x04] = 0x5A if geometry.channels == 1 else 0x62
         cache[0x05] = 0x40  # 1200 hardware DPI, gamma off
         cache.update(timing_registers_7200(geometry.exposure_lperiod))
         cache[0x2E] = cache[0x2F] = 0x7F

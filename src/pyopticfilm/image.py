@@ -19,6 +19,8 @@ class ScanImage:
     ``rgb`` is HxWx3 uint16 linear data (colour or infrared-illuminated CCD
     frame). For ``mode="infrared"``, ``ir`` is also filled with an HxW uint16
     plane (green CCD channel, host-flattened on GL128) for dust/iSRD use.
+    For native greyscale, ``gray`` is the HxW uint16 plane and ``rgb`` is a
+    read-only three-channel view of the same plane.
 
     All arrays are **linear film-negative measurements** (bright sensor values
     correspond to dense emulsion). Positive conversion is the host app's job.
@@ -39,6 +41,20 @@ class ScanImage:
     device_model: str = "PLUSTEK OpticFilm 8200i"
     ir: np.ndarray | None = None
 
+    @staticmethod
+    def from_gray(gray: np.ndarray, *, dpi: int, device_model: str) -> ScanImage:
+        """Create a native greyscale result with an RGB view for existing callers."""
+        plane = np.asarray(gray)
+        if plane.dtype != np.uint16 or plane.ndim != 2:
+            raise PlustekError("Native greyscale data must be an HxW uint16 array")
+        rgb = np.broadcast_to(plane[..., None], (*plane.shape, 3))
+        return _GrayScanImage(rgb=rgb, dpi=dpi, device_model=device_model)
+
+    @property
+    def gray(self) -> np.ndarray | None:
+        """Return the native greyscale plane if present."""
+        return None
+
     @cached_property
     def ir_tracks_image(self) -> bool | None:
         """True when ``ir`` follows the picture (silver film), ``None`` without IR."""
@@ -47,8 +63,17 @@ class ScanImage:
         return infrared_tracks_image(self.rgb, self.ir)
 
     def save_tiff(self, path: str | Path) -> Path:
-        """Write a 16-bit RGB TIFF (the scanned frame only; no ``*_IR`` sidecar)."""
+        """Write the scanned frame as a 16-bit RGB or greyscale TIFF."""
+        gray = self.gray
+        if gray is not None:
+            return save_gray16_tiff(gray, path, dpi=self.dpi)
         return save_rgb16_tiff(self.rgb, path, dpi=self.dpi)
+
+
+class _GrayScanImage(ScanImage):
+    @property
+    def gray(self) -> np.ndarray:
+        return self.rgb[..., 0]
 
 
 #: IR p95-p5 spread over its median above which IR is not just a dust field.

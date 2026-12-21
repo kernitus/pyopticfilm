@@ -125,10 +125,8 @@ class ScanSession:
                 "Manual exposure overrides are only implemented for GL128 and GL845; "
                 f"{getattr(self.model, 'asic', '?')} does not support single_pass_exposure."
             )
-        if mode == "gray":
-            raise ValueError("Grayscale is experimental / not implemented yet")
-        if mode not in {"color", "infrared"}:
-            raise ValueError(f"Unsupported mode {mode!r} (color|infrared)")
+        if mode not in {"color", "infrared", "gray"}:
+            raise ValueError(f"Unsupported mode {mode!r} (color|infrared|gray)")
         if mode == "infrared" and not self.model.supports_infrared:
             raise ValueError(f"{self.model.model} does not support infrared")
 
@@ -142,6 +140,7 @@ class ScanSession:
             if lperiod != geometry.exposure_lperiod:
                 geometry = replace(geometry, exposure_lperiod=lperiod)
         self._validate_geometry(geometry)
+        gray_geometry = self._gray_geometry(geometry) if mode == "gray" else None
         if not self.asic._initialized:
             self.asic.init()
         logger.info(
@@ -151,7 +150,7 @@ class ScanSession:
             geometry.pixels,
             geometry.lines,
             geometry.starty,
-            geometry.total_bytes,
+            (gray_geometry or geometry).total_bytes,
             geometry.num_staggered_lines,
             infrared,
         )
@@ -168,19 +167,23 @@ class ScanSession:
         if not infrared and not multi_exposure:
             try:
                 rgb = self._acquire_pass(
-                    geometry,
+                    gray_geometry or geometry,
                     method=method,
                     mode=mode,
                     apply_calib=apply_calib,
                     progress=progress,
                     cancel=cancel,
                     expose_base=self._expose_film_base,
+                    calib_geometry=geometry if gray_geometry is not None else None,
                     auto_exposure=auto_exposure,
                 )
             except BaseException:
                 if multi_pass_ok:
                     self._park_quietly()
                 raise
+            device_model = f"{self.model.vendor} {self.model.model}"
+            if mode == "gray":
+                return ScanImage.from_gray(rgb, dpi=geometry.resolution, device_model=device_model)
             ir_plane = (
                 self._infrared_plane(rgb, host_downsample=geometry.host_downsample)
                 if mode == "infrared"
@@ -189,7 +192,7 @@ class ScanSession:
             return ScanImage(
                 rgb=rgb,
                 dpi=geometry.resolution,
-                device_model=f"{self.model.vendor} {self.model.model}",
+                device_model=device_model,
                 ir=ir_plane,
             )
 
@@ -208,6 +211,9 @@ class ScanSession:
 
     def _validate_geometry(self, geometry: ScanGeometry) -> None:
         """Let a model tighten its acquisition envelope before calibration."""
+
+    def _gray_geometry(self, geometry: ScanGeometry) -> ScanGeometry:
+        raise ValueError(f"{self.model.model} does not support native greyscale")
 
     def _clamp_manual_exposure(self, exposure: int) -> int:
         """Keep a manual LPERIOD inside the motor envelope validated for this model."""

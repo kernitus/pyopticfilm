@@ -315,7 +315,7 @@ The experimental 7200 geometry includes 1 mm of extra coverage towards the home 
 For ME scans, `rgb` is the SNR/IVW-merged deliverable (with film-base makeup).
 Bracket planes live on `Scanner.last_me_debug`, not on `ScanImage`.
 
-Scan modes: `"color"`, `"infrared"`. `"gray"` is not implemented.
+The scanner supports `"color"` and, on models with an infrared channel, `"infrared"`. The original OpticFilm 7200 also has an experimental `"gray"` mode at 3600 dpi.
 
 `scan(..., multi_exposure=True)` is for the hardware-tested GL128 models (8200i SE,
 8100 V2, and 8300i SE) and the GL845 7600i v2. When ME is on, `rgb` is always SNR/IVW-merged (per-channel
@@ -366,6 +366,12 @@ Code for additional OpticFilm variants is included so enumeration, model selecti
 ### Original OpticFilm 7200 status
 
 Set `PYOPTICFILM_EXPERIMENTAL_7200=1` in the application's environment to try calibrated RGB16 scans on the original OpticFilm 7200 (USB `07b3:0807`, revision `0306`). When the home switch is clear between scans, `home()` checks that the scanner is idle and allows one short reverse movement to find the switch. The scanner must confirm that the head is parked and the motor has stopped before scanning can continue. If the head is farther from home or the switch stays clear, stop retrying and use SANE or Plustek's driver to park the head. This recovery is experimental.
+
+For a black-and-white negative, check `scanner.supports_native_gray(3600)` and use `scanner.scan(resolution=3600, mode="gray")`. This experimental mode reads the green CCD channel at 16 bits per sample. It uses the green columns of the RGB calibration and keeps the same framing as a colour scan. At 3600 dpi the scanner takes the dark reference with the head parked and checks the home switch before and after the reading.
+
+The result's `gray` array holds one plane. Its `rgb` array provides a read-only three-channel view of that plane. Use `image.save_tiff(path)` to write a single-channel TIFF. A fresh calibration still reads all three channels, so the reduction in USB data applies to the film scan itself.
+
+With the matching NegPy checkout next to this repository, run `PYOPTICFILM_EXPERIMENTAL_7200_GRAY=1 ./scripts/negpy-7200`. The launcher also sets `PYOPTICFILM_EXPERIMENTAL_7200=1`. Select **pyOpticFilm (Plustek)**, **3600 dpi** and **TIFF (mono)**. Look for `OpticFilm 7200 will scan in native greyscale at 3600 dpi` in the terminal. Without the greyscale opt-in, NegPy acquires RGB and converts the result to a mono TIFF.
 
 For repeated frames, keep one `pyopticfilm.scan.roll_gl842.Gl842Roll` for the connected scanner. After opening, initialising and parking the scanner, wrap each manual scan in `with roll.frame(scanner, resolution=dpi, cancel=cancel):`. Use a fresh scanner connection and the same cancellation event as the scan for each frame. Pass `same_roll=False` on a new roll or after changing settings to measure fresh calibration while retaining a verified warm lamp. Discard the roll object if opening or closing fails.
 

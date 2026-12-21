@@ -66,7 +66,7 @@ These matter when sizing the ASIC line buffer:
 ## Intentionally not ported from SANE
 
 - Gamma LUT upload
-- Grayscale / lineart modes
+- Line art and greyscale modes, except experimental 16-bit greyscale on the original OpticFilm 7200 (USB revision `0306`) at 3600 dpi
 - Sheet-fed document detect
 - Non-Plustek genesys scanners
 - Any GL128 / 8200i SE / 8100 V2 behaviour (use captures instead)
