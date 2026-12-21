@@ -6,13 +6,15 @@ from __future__ import annotations
 import struct
 from dataclasses import replace
 from threading import Event
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from pyopticfilm.asic import origin_gl842
 from pyopticfilm.asic.gl842 import Gl842
 from pyopticfilm.device.model_7200 import MODEL_7200
-from pyopticfilm.exceptions import AsicError, ScanCancelled, ScanError
+from pyopticfilm.exceptions import AsicError, MotorTimeoutError, ScanCancelled, ScanError, UsbError
 from pyopticfilm.scan import lamp_gl842, session_gl842
 from pyopticfilm.scan.calibrate import Calibrator
 from pyopticfilm.scan.geometry import compute_geometry
@@ -30,6 +32,7 @@ class CaptureTransport(MockScannerTransport):
         self.pending = 0
         self.image_blocks: list[int] = []
         self.scans: list[dict[int, int]] = []
+        self.motor_starts: list[int] = []
         self.cancel_on_data: Event | None = None
 
     def value(self, address: int, size: int) -> int:
@@ -37,6 +40,8 @@ class CaptureTransport(MockScannerTransport):
 
     def _after_register_write(self, addr, value):
         super()._after_register_write(addr, value)
+        if addr == 0x0F and value == 1:
+            self.motor_starts.append(self.value(0x02, 1))
         if addr == 0x0F and self.registers[0x01] & 1:
             self.scans.append(dict(self.registers))
             assert bool(self.value(0x02, 1) & 0x10) == bool(value)
@@ -193,14 +198,29 @@ def test_7200_invalid_geometry_never_starts_calibration_or_motion(monkeypatch, b
     assert not transport.scans
 
 
-@pytest.mark.parametrize(("lamp_on", "approaches"), [(False, 2), (True, 1)])
-def test_3600_reference_capture_uses_full_strip_and_shallow_feed(tmp_path, monkeypatch, lamp_on, approaches):
+@pytest.fixture
+def calibration_capture(tmp_path, monkeypatch):
+    elapsed = 0.0
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
+    monkeypatch.setattr(origin_gl842, "time", clock)
+    monkeypatch.setattr(session_gl842, "time", clock)
+    monkeypatch.setattr(lamp_gl842, "time", clock)
     transport = CaptureTransport()
     asic = Gl842(GenesysUsbProtocol(transport), MODEL_7200)
     session = Gl842ScanSession(asic)
     calibrator = Calibrator(asic, model=MODEL_7200, cache_path=tmp_path / "calib.json")
     window = compute_geometry(3600, model=MODEL_7200)
     reference = calibrator._calib_geometry_for(window, method="transparency")
+    return session, transport, reference
+
+
+def test_3600_white_reference_uses_full_strip_and_one_shallow_feed(calibration_capture, monkeypatch):
+    session, transport, reference = calibration_capture
     moves = []
 
     def simulated_reference(_asic, *, repeats, **_kw):
@@ -208,17 +228,94 @@ def test_3600_reference_capture_uses_full_strip_and_shallow_feed(tmp_path, monke
         return 232 * repeats
 
     monkeypatch.setattr(session_gl842, "move_to_reference", simulated_reference)
-    monkeypatch.setattr(session_gl842, "return_home", lambda _asic, **_: moves.append(0))
+    monkeypatch.setattr(session_gl842, "return_home", lambda _asic, *, max_half_steps: moves.append(max_half_steps))
 
-    data = session.acquire_raw(reference, method="transparency", lamp_on=lamp_on, start_motor=lamp_on)
+    data = session.acquire_raw(reference, method="transparency", lamp_on=True, start_motor=True)
 
-    assert moves == [approaches, 0]
+    assert moves == [1, 1304]
     assert transport.value(0x3D, 3) == 1
     assert transport.value(0x30, 2) == 20
     assert transport.value(0x32, 2) == 10422
     assert transport.image_blocks == [len(data)]
     assert len(data) == 307 * 5201 * 6
-    assert bool(transport.scans[0][0x02] & 0x10) == lamp_on
+    assert transport.scans[0][0x02] & 0x10
+    assert transport.scans[0][0x03] & 0x10
+
+
+def test_3600_dark_reference_reads_full_strip_while_parked(calibration_capture):
+    session, transport, reference = calibration_capture
+    session.asic.lamp_on()
+    initial_lamp_control = transport.value(0x03, 1)
+
+    data = session.acquire_raw(reference, method="transparency", lamp_on=False, start_motor=False)
+
+    assert len(data) == 307 * 5201 * 6
+    assert transport.image_blocks == [len(data)]
+    assert transport.value(0x30, 2) == 20
+    assert transport.value(0x32, 2) == 10422
+    assert transport.scans[0][0x03] & 0x10 == 0
+    assert transport.scans[0][0x02] == 0
+    assert transport.motor_starts == []
+    assert transport.at_home
+    assert transport.value(0x03, 1) == initial_lamp_control
+    assert session.asic.lamp_warmup_started
+
+
+def test_3600_dark_reference_refuses_to_start_away_from_home(calibration_capture):
+    session, transport, reference = calibration_capture
+    transport.at_home = False
+
+    with pytest.raises(MotorTimeoutError, match="home switch"):
+        session.acquire_raw(reference, method="transparency", lamp_on=False, start_motor=False)
+
+    assert transport.scans == []
+    assert transport.motor_starts == []
+
+
+def test_3600_dark_reference_refuses_data_if_the_home_switch_clears(calibration_capture):
+    session, transport, reference = calibration_capture
+    session.asic.lamp_on()
+    initial_lamp_control = transport.value(0x03, 1)
+
+    def clear_home_after_transfer(_fraction):
+        transport.at_home = False
+
+    with pytest.raises(MotorTimeoutError, match="home switch"):
+        session.acquire_raw(
+            reference, method="transparency", lamp_on=False, start_motor=False, progress=clear_home_after_transfer
+        )
+
+    assert transport.image_blocks == [307 * 5201 * 6]
+    assert transport.motor_starts == []
+    assert transport.value(0x01, 1) & 1 == 0
+    assert transport.value(0x02, 1) == 0
+    assert transport.value(0x03, 1) == initial_lamp_control
+
+
+@pytest.mark.parametrize("error", [ScanCancelled, UsbError])
+def test_3600_dark_reference_stops_and_restores_lamp_on_failure(calibration_capture, monkeypatch, error):
+    session, transport, reference = calibration_capture
+    session.asic.lamp_on()
+    initial_lamp_control = transport.value(0x03, 1)
+    cancel = Event()
+    read = transport._bulk_in_bytes
+
+    def interrupt_transfer(size):
+        transport.at_home = False
+        if error is UsbError:
+            raise UsbError("Interrupted dark reference transfer")
+        cancel.set()
+        return read(size)
+
+    monkeypatch.setattr(transport, "_bulk_in_bytes", interrupt_transfer)
+    with pytest.raises(error):
+        session.acquire_raw(reference, method="transparency", lamp_on=False, start_motor=False, cancel=cancel)
+
+    assert transport.aborted == 1
+    assert transport.motor_starts == []
+    assert transport.value(0x01, 1) & 1 == 0
+    assert transport.value(0x02, 1) == 0
+    assert transport.value(0x03, 1) == initial_lamp_control
 
 
 def test_7200_cancel_stops_fifo_and_parks(monkeypatch):

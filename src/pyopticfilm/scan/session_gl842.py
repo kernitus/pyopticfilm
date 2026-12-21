@@ -10,7 +10,13 @@ from threading import Event
 
 from pyopticfilm.asic.gl842 import Gl842
 from pyopticfilm.asic.motor import create_fast_slope_table, create_scan_slope_table, slope_table_to_bytes
-from pyopticfilm.asic.origin_gl842 import MAX_HOME_HALF_STEPS, move_to_reference, prepare_image_origin, return_home
+from pyopticfilm.asic.origin_gl842 import (
+    MAX_HOME_HALF_STEPS,
+    move_to_reference,
+    prepare_image_origin,
+    require_parked,
+    return_home,
+)
 from pyopticfilm.device.model_7200 import MODEL_7200
 from pyopticfilm.device.protocol import AsicDriver, FilmModel
 from pyopticfilm.device.sensor_lookup import sensor_regs_for
@@ -79,11 +85,15 @@ class Gl842ScanSession(ScanSession):
                 self.asic.lamp_off()
                 time.sleep(0.2)  # Existing dark reference settle interval.
 
-            # SANE's white strip starts after one short move from the home switch.
-            # The stationary dark strip follows a second short move.
             half_steps_per_line = self.model.motor_base_ydpi * 2 // geometry.resolution
             scanned_half_steps = geometry.optical_line_count * half_steps_per_line
-            if geometry.disable_buffer_full_move:
+            return_bound: int | None
+            if geometry.disable_buffer_full_move and geometry.resolution == 3600 and not lamp_on and not start_motor:
+                # The measured parked 3600 dpi dark strip matches the
+                # reference levels at SANE's shading position.
+                require_parked(self.asic)
+                return_bound = None
+            elif geometry.disable_buffer_full_move:
                 reference_position = move_to_reference(self.asic, cancel=cancel, repeats=1 if lamp_on else 2)
                 return_bound = max(
                     _REFERENCE_HOME_HALF_STEPS,
@@ -92,6 +102,12 @@ class Gl842ScanSession(ScanSession):
             else:
                 return_bound = geometry.starty * 2 + scanned_half_steps + _RETURN_RESERVE_HALF_STEPS
                 prepare_image_origin(self.asic, cancel=cancel)
+
+            def finish_positioning() -> None:
+                if return_bound is None:
+                    require_parked(self.asic)
+                else:
+                    return_home(self.asic, max_half_steps=return_bound)
 
             try:
                 self._check_cancel(cancel)
@@ -106,11 +122,11 @@ class Gl842ScanSession(ScanSession):
             except BaseException:
                 # Preserve the capture error if communications have also failed.
                 try:
-                    return_home(self.asic, max_half_steps=return_bound)
+                    finish_positioning()
                 except Exception:
-                    logger.exception("OpticFilm 7200 could not return home after interrupted capture")
+                    logger.exception("OpticFilm 7200 could not confirm the home position after interrupted capture")
                 raise
-            return_home(self.asic, max_half_steps=return_bound)
+            finish_positioning()
             return raw
 
     def _validate_geometry(self, geometry: ScanGeometry) -> None:

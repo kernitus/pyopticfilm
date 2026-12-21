@@ -278,6 +278,12 @@ def _check_cancel(cancel: Event | None) -> None:
         raise ScanCancelled("Scan cancelled during OpticFilm 7200 positioning")
 
 
+def require_parked(asic: AsicDriver) -> None:
+    """Confirm a stable, quiescent home position without commanding movement."""
+    _model(asic)
+    _Motion(asic.protocol).require_home()
+
+
 def prepare_image_origin(asic: AsicDriver, cancel: Event | None = None) -> None:
     """Release and reacquire the home switch before each image feed."""
     _check_cancel(cancel)
