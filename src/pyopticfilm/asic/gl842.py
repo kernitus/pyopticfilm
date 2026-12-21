@@ -11,7 +11,8 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from threading import Event
 
-from pyopticfilm.asic.gl845 import Gl845
+from pyopticfilm.asic.gl845 import DEFAULT_HOME_TIMEOUT_S, Gl845
+from pyopticfilm.asic.origin_gl842 import recover_home
 from pyopticfilm.device.model_7200 import MODEL_7200
 from pyopticfilm.device.protocol import FilmModel, ScanMethod
 from pyopticfilm.device.sensor_lookup import frontend_regs_for
@@ -97,6 +98,18 @@ class Gl842(Gl845):
 
     def update_home_sensor_gpio(self) -> None:
         """The original 7200 reports its home switch directly in status register 0x41."""
+
+    def home(self, *, timeout_s: float = DEFAULT_HOME_TIMEOUT_S, wait: bool = True) -> None:
+        """Confirm the carriage is parked, with a short seek on the opted-in model."""
+        if not self._initialized:
+            raise AsicError("Call init() before checking the OpticFilm 7200 home position")
+        if self.model.scan_ready and wait:
+            recover_home(self, timeout_s=timeout_s)
+            return
+        if not self.is_at_home():
+            if self.model.scan_ready:
+                raise AsicError("OpticFilm 7200 homing requires waiting for the motor to stop")
+            raise AsicError("Park the OpticFilm 7200 carriage with SANE or the vendor driver before trying again.")
 
     def asic_boot(self, *, cold: bool | None = None) -> None:
         if cold is None:

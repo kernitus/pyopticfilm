@@ -6,13 +6,21 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from math import isfinite
 from threading import Event
 
 from pyopticfilm.asic.motor import create_fast_slope_table, create_scan_slope_table, slope_table_to_bytes
 from pyopticfilm.asic.registers import Gl845Registers
 from pyopticfilm.device.model_7200 import MODEL_7200, Model7200
 from pyopticfilm.device.protocol import AsicDriver
-from pyopticfilm.exceptions import AsicError, MotorTimeoutError, PlustekError, ScanCancelled, ScannerStuckError
+from pyopticfilm.exceptions import (
+    AsicError,
+    MotorTimeoutError,
+    PlustekError,
+    ScanCancelled,
+    ScannerStuckError,
+    UsbError,
+)
 from pyopticfilm.usb.protocol import GenesysUsbProtocol
 
 _REG = Gl845Registers()
@@ -106,9 +114,9 @@ class _Motion:
 
     def _wait(self, predicate: Callable[[int], bool], operation: str, timeout: float) -> None:
         deadline = time.monotonic() + timeout
-        while not predicate(self._status()):
+        while not predicate(status := self._status()):
             if time.monotonic() >= deadline:
-                raise MotorTimeoutError(f"OpticFilm 7200 timed out waiting for {operation}")
+                raise MotorTimeoutError(f"OpticFilm 7200 timed out waiting for {operation} (status {status:#04x})")
             time.sleep(_POLL_S)
 
     @contextmanager
@@ -179,7 +187,16 @@ class _Motion:
         finally:
             self._write(_REG.REG_0x02, 0)
 
-    def _move(self, motor: int, feed: int, done: Callable[[int], bool], operation: str, timeout: float) -> None:
+    def _move(
+        self,
+        motor: int,
+        feed: int,
+        done: Callable[[int], bool],
+        operation: str,
+        timeout: float,
+        *,
+        recheck_home: bool = False,
+    ) -> None:
         self._write(_CLEAR_SCAN_COUNTER, 1)
         feed_bytes = tuple(enumerate(feed.to_bytes(3, "big"), _FEED_LENGTH))
         for address, value in feed_bytes:
@@ -188,6 +205,8 @@ class _Motion:
             raise AsicError("OpticFilm 7200 did not accept the bounded feed length")
         if not self._idle(self._status()) or self._read(_REG.REG_0x02) or self._read(_REG.REG_0x01) != _REG.SHDAREA:
             raise AsicError("OpticFilm 7200 motion cannot start with the scan or motor already armed")
+        if recheck_home and self.require_quiescent() & _REG.STATUS_HOMESNR:
+            return
         with _cleanup_after(self._stop, "7200 motor could not stop"):
             self._write(_REG.REG_0x02, motor)
             if self._read(_REG.REG_0x02) != motor:
@@ -219,17 +238,32 @@ class _Motion:
                 failure.add_note(f"7200 could not return to the home switch after a failed feed: {recovery_error}")
             raise
 
-    def seek_home(self, max_half_steps: int) -> None:
+    def seek_home(self, max_half_steps: int, *, timeout_s: float | None = None, recheck_home: bool = False) -> None:
         for high in (0x10, 0x12, 0x14):
             self._write(high, 0x2B)
             self._write(high + 1, 0)
-        self._move(
-            _MOTOR_REVERSE,
-            max_half_steps - _TRAVEL_OVERHEAD,
-            lambda status: bool(status & _REG.STATUS_HOMESNR),
-            "the carriage to reach the home switch",
-            _SHORT_MOVE_TIMEOUT_S if max_half_steps <= _REFERENCE_RETURN_BUDGET else _RETURN_TIMEOUT_S,
-        )
+        feed = max_half_steps - _TRAVEL_OVERHEAD
+        timeout = _SHORT_MOVE_TIMEOUT_S if max_half_steps <= _REFERENCE_RETURN_BUDGET else _RETURN_TIMEOUT_S
+        if timeout_s is not None:
+            timeout = min(timeout, timeout_s)
+        try:
+            self._move(
+                _MOTOR_REVERSE,
+                feed,
+                lambda status: bool(status & _REG.STATUS_HOMESNR),
+                "the carriage to reach the home switch",
+                timeout,
+                recheck_home=recheck_home,
+            )
+        except MotorTimeoutError as exc:
+            # Read the counter after motor cleanup and before the previous programme is restored.
+            try:
+                low, mid, high = (self._read(address) for address in _FEED_COUNTER)
+                count = ((high & 0x1F) << 16) | (mid << 8) | low
+                exc.add_note(f"GL842 reverse feed counter {count}, programmed feed {feed}")
+            except PlustekError as read_error:
+                exc.add_note(f"GL842 reverse feed {feed}: could not read the counter: {read_error}")
+            raise
         self.require_home()
 
 
@@ -288,3 +322,31 @@ def return_home(asic: AsicDriver, *, max_half_steps: int) -> None:
         return
     with motion.programme(model):
         motion.seek_home(max_half_steps)
+
+
+def recover_home(asic: AsicDriver, *, timeout_s: float) -> None:
+    """Reacquire a lost home switch with at most one short reverse seek."""
+    model = _model(asic)
+    motion = _Motion(asic.protocol)
+    if motion.require_quiescent() & _REG.STATUS_HOMESNR:
+        motion.require_home()
+        return
+    if not isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError("OpticFilm 7200 homing timeout must be finite and positive")
+    # A11 rechecks home and motor status before attempting reverse movement.
+    # The verified shallow return sets the travel limit for an unknown start.
+    try:
+        with motion.programme(model):
+            motion.seek_home(_REFERENCE_RETURN_BUDGET, timeout_s=timeout_s, recheck_home=True)
+        motion.require_home()
+    except MotorTimeoutError as exc:
+        # NegPy displays the exception message without its diagnostic notes.
+        exc.args = (f"{exc}. Stop retrying and park the scanner with SANE or Plustek's driver.",)
+        raise
+    except UsbError as exc:
+        # A USB error in this block can leave the carriage position uncertain.
+        # NegPy retries USB errors, so stop the scan job with an ASIC error instead.
+        raise AsicError(
+            "USB communication failed during OpticFilm 7200 homing. The carriage may be outside its home switch. "
+            "Stop retrying and park the scanner with SANE or Plustek's driver."
+        ) from exc

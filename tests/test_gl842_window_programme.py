@@ -12,7 +12,7 @@ import pytest
 
 from pyopticfilm.asic.gl842 import Gl842
 from pyopticfilm.device.model_7200 import MODEL_7200
-from pyopticfilm.exceptions import ScanCancelled, ScanError
+from pyopticfilm.exceptions import AsicError, ScanCancelled, ScanError
 from pyopticfilm.scan import lamp_gl842, session_gl842
 from pyopticfilm.scan.calibrate import Calibrator
 from pyopticfilm.scan.geometry import compute_geometry
@@ -66,6 +66,25 @@ class CaptureTransport(MockScannerTransport):
 @pytest.fixture(autouse=True)
 def _skip_real_lamp_wait(monkeypatch):
     monkeypatch.setattr(lamp_gl842, "wait_for_warmup", lambda _ignited_at, _cancel: None)
+
+
+@pytest.mark.parametrize("at_home", [False, True])
+def test_7200_home_checks_position_without_starting_motion(monkeypatch, at_home):
+    transport = MockScannerTransport(at_home=at_home)
+    asic = Gl842(GenesysUsbProtocol(transport), MODEL_7200)
+    asic._initialized = True
+    monkeypatch.setattr(asic, "read_status_reliable", asic.read_status)
+
+    def unexpected_write(address, value):
+        pytest.fail(f"Home check tried to write register {address:#04x} to {value:#04x}")
+
+    monkeypatch.setattr(transport, "_after_register_write", unexpected_write)
+    if at_home:
+        asic.home()
+    else:
+        with pytest.raises(AsicError, match="Park the OpticFilm 7200 carriage"):
+            asic.home()
+    assert transport.at_home is at_home
 
 
 def test_3600_integrated_window_programmes_feed_and_acceleration():
