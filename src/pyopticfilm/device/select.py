@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from os import getenv
 from typing import Any
 
 from pyopticfilm.asic.gl128 import Gl128
@@ -117,6 +119,8 @@ def model_for_device(product_id: int, bcd_device: int = 0) -> FilmModel:
     if product_id == PID_OPTICFILM_8200I_SE:
         return MODEL_8200I_SE
     if product_id == PID_OPTICFILM_7200:
+        if bcd_device == 0x0306 and getenv("PYOPTICFILM_EXPERIMENTAL_7200") == "1":
+            return replace(MODEL_7200, scan_ready=True)
         return MODEL_7200
     if product_id == PID_OPTICFILM_7200I:
         return MODEL_7200I
@@ -148,7 +152,7 @@ def model_for_device(product_id: int, bcd_device: int = 0) -> FilmModel:
 
 
 def model_is_scan_ready(model: FilmModel) -> bool:
-    """True for models validated for scan."""
+    """True for models enabled for scanning."""
     return bool(getattr(model, "scan_ready", False))
 
 

@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+driver_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 1
+negpy_dir="$driver_dir/../NegPy"
+python="$negpy_dir/.venv/bin/python"
+
+if [ ! -x "$python" ] || [ ! -f "$negpy_dir/desktop.py" ]; then
+    printf '%s\n' "Prepare the neighbouring NegPy checkout with 'uv sync --group plustek' first." >&2
+    exit 1
+fi
+
+PYOPTICFILM_EXPERIMENTAL_7200=1 \
+PYTHONPATH="$driver_dir/src${PYTHONPATH:+:$PYTHONPATH}" \
+    exec "$python" "$negpy_dir/desktop.py" "$@"

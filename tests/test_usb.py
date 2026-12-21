@@ -6,8 +6,13 @@ from __future__ import annotations
 import pytest
 from scanners.fake_usb import FakeUsbTransport as FakeTransport
 
+from pyopticfilm.device.select import model_is_scan_ready
 from pyopticfilm.exceptions import UsbError
+from pyopticfilm.scanner import Scanner
+from pyopticfilm.usb import device as usb_device
 from pyopticfilm.usb.device import (
+    PID_OPTICFILM_7200,
+    PID_OPTICFILM_7200I,
     PID_OPTICFILM_7600I,
     PID_OPTICFILM_8200I,
     PID_OPTICFILM_8200I_SE,
@@ -57,6 +62,30 @@ def test_se_variant_identified_as_gl128():
     assert not info.is_known_unsupported
     handle = UsbDeviceHandle(info)
     assert handle.info.product_id == PID_OPTICFILM_8200I_SE
+
+
+@pytest.mark.parametrize(
+    ("opt_in", "revision", "ready"),
+    [(None, 0x0306, False), ("0", 0x0306, False), ("1", 0, False), ("1", 0x0306, True)],
+)
+def test_7200_opt_in_applies_to_the_usb_revision(monkeypatch, tmp_path, opt_in, revision, ready):
+    if opt_in is None:
+        monkeypatch.delenv("PYOPTICFILM_EXPERIMENTAL_7200", raising=False)
+    else:
+        monkeypatch.setenv("PYOPTICFILM_EXPERIMENTAL_7200", opt_in)
+
+    target = UsbDeviceInfo(VID_PLUSTEK, PID_OPTICFILM_7200, bcd_device=revision)
+    other = UsbDeviceInfo(VID_PLUSTEK, PID_OPTICFILM_7200I, bcd_device=0x0306)
+    monkeypatch.setattr(usb_device, "list_devices", lambda: [other, target])
+    monkeypatch.setattr(UsbDeviceHandle, "_open", lambda _handle: None)
+    cache = tmp_path / "calib.json"
+
+    with Scanner.open(calib_cache=cache) as preferred:
+        assert preferred.device_id == (target.device_id if ready else other.device_id)
+    with Scanner.open(target.device_id, calib_cache=cache) as scanner:
+        assert model_is_scan_ready(scanner.model) is ready
+    with Scanner.open(other.device_id, calib_cache=cache) as scanner:
+        assert not model_is_scan_ready(scanner.model)
 
 
 class _UnopenableDevice:
